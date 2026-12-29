@@ -1,0 +1,379 @@
+import base64, ctypes, html, json, logging, re, sys, threading, time
+from concurrent.futures import ThreadPoolExecutor
+from logging.handlers import RotatingFileHandler
+
+import requests
+from PySide6.QtCore import QFile, QIODevice, QObject, QTimer, QUrl, Qt, Signal, Slot
+from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QPixmap, QPainter, QColor, QFont, QShortcut
+from PySide6.QtWebChannel import QWebChannel
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineScript, QWebEngineSettings
+from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
+                               QPushButton, QToolBar, QToolButton, QVBoxLayout)
+
+import updater
+from adblocker import AdBlocker
+from common import APP, DATA, VERSION, load_config, save_config
+from engine import Engine
+
+WORLD = QWebEngineScript.ScriptWorldId.ApplicationWorld.value
+MAX_IMAGE = 40 * 1024 * 1024
+
+
+class Bridge(QObject):
+    patch = Signal(int, str)
+    done = Signal(int, bool)
+    text = Signal(int, int, str)
+    textDone = Signal(int, bool)
+    status = Signal(str)
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win, self.engine, self.gen = win, Engine(win.cfg), 0
+        self.pool = ThreadPoolExecutor(2)  # OCR หน้าถัดไปได้ระหว่างที่ LLM แปลหน้าปัจจุบัน
+        self.text_pool = ThreadPoolExecutor(3)
+
+    def warm_up(self):
+        def go():
+            self.status.emit("กำลังโหลด AI…")
+            try:
+                self.engine.warm_up()
+                self.status.emit("AI พร้อมใช้งาน")
+            except Exception as e:
+                logging.exception("warm up"); self.status.emit(f"โหลด AI ไม่สำเร็จ: {e}")
+        self.pool.submit(go)
+
+    @Slot(result=str)
+    def state(self):
+        return json.dumps({"mode": self.win.mode(), "visible": not self.win.a_original.isChecked(),
+                           "thai": self.win.cfg["target_language"].lower() == "thai"})
+
+    @Slot(str, "QVariantList", "QVariantList", result=str)
+    def hideSelectors(self, url, classes, ids):
+        return json.dumps(self.win.ads.hide_selectors(url, classes, ids))
+
+    @Slot(int, str, str)
+    def translateImage(self, job, data, url):
+        self.pool.submit(self._run, self.gen, job, data, url, self.win.view.url().toString(), self.win.profile.httpUserAgent(),
+                         *self.win.series())
+
+    def _run(self, gen, job, data, url, page, agent, series, notes):
+        if gen != self.gen:  # เปลี่ยนหน้าไปแล้ว
+            return
+        def emit(signal, *a):
+            if gen == self.gen:
+                signal.emit(*a)
+        try:
+            self.status.emit("กำลังแปล…")
+            if data:
+                raw = base64.b64decode(data)
+            else:
+                raw = self._fetch(url, page, agent)
+            n = self.engine.process(raw, lambda p: emit(self.patch, job, json.dumps(p)), series, notes)
+            emit(self.done, job, True)
+            self.status.emit(f"แปลแล้ว {n} บอลลูน" if n else "ไม่พบข้อความในภาพนี้")
+        except Exception as e:
+            logging.exception("translate"); emit(self.done, job, False)
+            self.status.emit(f"แปลไม่สำเร็จ: {e}")
+
+    @Slot(int, str)
+    def translateTexts(self, job, texts):
+        self.text_pool.submit(self._run_text, self.gen, job, json.loads(texts))
+
+    def _run_text(self, gen, job, texts):
+        if gen != self.gen:
+            return
+        ok = True
+        try:
+            self.status.emit("กำลังแปลหน้าเว็บ…")
+            self.engine.translate_texts(texts, lambda i, t: gen == self.gen and self.text.emit(job, i, t))
+            self.status.emit("แปลส่วนที่อยู่ใกล้จอแล้ว เลื่อนลงเพื่อแปลต่อ")
+        except Exception as e:
+            ok = False
+            logging.exception("translate text"); self.status.emit(f"แปลไม่สำเร็จ: {e}")
+        if gen == self.gen:
+            self.textDone.emit(job, ok)
+
+    @staticmethod
+    def _fetch(url, page, agent):
+        if not url.startswith(("https://", "http://")):
+            raise ValueError("อ่านภาพนี้ไม่ได้")
+        origin = QUrl(page)
+        with requests.get(url, timeout=20, stream=True, headers={
+                "User-Agent": agent, "Referer": f"{origin.scheme()}://{origin.host()}/"}) as r:
+            r.raise_for_status()
+            raw = b""
+            for part in r.iter_content(1 << 16):
+                raw += part
+                if len(raw) > MAX_IMAGE:
+                    raise ValueError("ภาพใหญ่เกินไป")
+        return raw
+
+
+class SeriesDialog(QDialog):
+    """ข้อมูลประจำเรื่อง: ใช้เองอัตโนมัติเมื่อชื่อเรื่องอยู่ในชื่อหน้าเว็บ"""
+    def __init__(self, win, saved, name):
+        super().__init__(win)
+        self.saved = saved
+        self.setWindowTitle("ข้อมูลเรื่อง"); self.resize(520, 420)
+        self.name = QComboBox(editable=True); self.name.addItems(sorted(saved)); self.name.setCurrentText(name)
+        self.notes = QPlainTextEdit(saved.get(name, ""))
+        self.notes.setPlaceholderText("ตัวอย่าง\nรูริ: เด็กสาว ม.ปลาย แทนตัวเองว่า หนู เวลาคุยกับแม่ และ เรา เวลาคุยกับเพื่อน\n"
+                                      "แม่ของรูริ: ใจดี ขี้เล่น แทนตัวเองว่า แม่")
+        self.name.currentTextChanged.connect(lambda n: n in saved and self.notes.setPlainText(saved[n]))
+        b = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        b.accepted.connect(self.accept); b.rejected.connect(self.reject)
+        v = QVBoxLayout(self)
+        for w in (QLabel("ชื่อเรื่อง (ต้องตรงกับที่ปรากฏในชื่อหน้าเว็บ)"), self.name,
+                  QLabel("ตัวละคร ความสัมพันธ์ สรรพนาม และคำที่อยากให้ใช้ (ลบให้ว่างเพื่อลบเรื่องนี้)"), self.notes, b):
+            v.addWidget(w)
+
+
+class Window(QMainWindow):
+    updated = Signal(str)
+
+    def __init__(self, cfg, url=None):
+        super().__init__()
+        self.cfg = cfg
+        self.setWindowTitle("Manga Translator"); self.resize(1280, 1000)
+        self.profile = QWebEngineProfile("reader", self)
+        self.profile.setPersistentStoragePath(str(DATA / "browser")); self.profile.setCachePath(str(DATA / "webcache"))
+        self.ads = AdBlocker(cfg["adblock_lists"], self)
+        self.profile.setUrlRequestInterceptor(self.ads)
+        self.view, self.page = QWebEngineView(self), None
+        self.page = QWebEnginePage(self.profile, self.view)
+        s = self.page.settings()
+        s.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, False)
+        s.setAttribute(QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, True)
+        self.page.fullScreenRequested.connect(self._fullscreen)
+        self.page.newWindowRequested.connect(self._new_window)
+        self.view.setPage(self.page); self.setCentralWidget(self.view)
+
+        bar = QToolBar(); bar.setMovable(False); self.addToolBar(bar)
+        for text, tip, fn in (("←", "ย้อนกลับ", self.view.back), ("→", "ไปหน้า", self.view.forward),
+                              ("⟳", "โหลดใหม่ (F5)", self.view.reload), ("⌂", "หน้าแรก", self.home)):
+            a = QAction(text, self); a.setToolTip(tip); a.triggered.connect(lambda _=0, f=fn: f()); bar.addAction(a)
+        self.addr = QLineEdit(); self.addr.returnPressed.connect(self._go); bar.addWidget(self.addr)
+        def toggle(text, tip, key, checked, fn):
+            a = QAction(text, self, checkable=True, checked=checked); a.setToolTip(f"{tip} ({key})")
+            a.setShortcut(QKeySequence(key)); a.toggled.connect(fn); bar.addAction(a); return a
+        self.a_images = toggle("แปลรูป", "แปลข้อความในภาพ สำหรับมังงะ กดซ้ำเพื่อหยุด", "F2", False, self._mode_changed)
+        self.a_page = toggle("แปลทั้งหน้า", "แปลข้อความบนหน้าเว็บ สำหรับเอกสารและบทความ กดซ้ำเพื่อหยุด", "F3", False, self._mode_changed)
+        self.modes = QActionGroup(self); self.modes.setExclusionPolicy(QActionGroup.ExclusionPolicy.ExclusiveOptional)
+        self.modes.addAction(self.a_images); self.modes.addAction(self.a_page)
+        bar.addSeparator()
+        a = QAction("ข้อมูลเรื่อง", self); a.setToolTip("บอก AI เรื่องตัวละครและสรรพนาม เพื่อให้แปลเข้าบริบท"); a.triggered.connect(self._edit_series); bar.addAction(a)
+        self.a_original = toggle("ดูต้นฉบับ", "สลับดูต้นฉบับ", "F4", False, lambda v: self._js(f"setVisible({json.dumps(not v)})"))
+        self.a_ads = toggle("บล็อกโฆษณา", "เปิด/ปิดตัวบล็อกโฆษณา", "F6", True, self._toggle_ads)
+        self.keep_menu, days = QMenu(self), QActionGroup(self)
+        self.keep_menu.addSection("เก็บคำแปลไว้")
+        for text, n in (("7 วัน", 7), ("30 วัน", 30), ("1 ปี", 365), ("ตลอด", 0)):
+            a = QAction(text, self, checkable=True, checked=cfg["keep_days"] == n); a.setData(n)
+            days.addAction(a); self.keep_menu.addAction(a)
+        days.triggered.connect(self._set_keep)
+        self.keep_menu.addSeparator(); self.keep_menu.addAction("ล้างคำแปลที่เก็บไว้…", self._clear_saved)
+        b = QToolButton(); b.setText("คำแปลที่เก็บไว้"); b.setMenu(self.keep_menu)
+        b.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup); bar.addWidget(b)
+        bar.setStyleSheet("QToolButton{padding:5px 9px;border-radius:5px} QToolButton:hover{background:rgba(128,128,128,.25)}"
+                          "QToolButton:checked{background:#c8401f;color:white}")
+        self.bar = bar
+        self.host_modes, self.host, self.changing = {}, "", False
+        self.series_path = DATA / "series.json"
+        try:
+            self.saved_series = json.loads(self.series_path.read_text("utf-8"))
+        except (OSError, ValueError):
+            self.saved_series = {}
+
+        self.msg, self.count = QLabel(""), QLabel("")
+        self.popup = QPushButton(); self.popup.hide(); self.popup.setFlat(True)
+        self.statusBar().addWidget(self.msg, 1)
+        for w in (self.popup, self.count, QLabel(f"v{VERSION}")):
+            self.statusBar().addPermanentWidget(w)
+
+        self.bridge = Bridge(self); self.bridge.status.connect(self.msg.setText)
+        channel = QWebChannel(self.page); channel.registerObject("bridge", self.bridge)
+        self.page.setWebChannel(channel, WORLD)
+        f = QFile(":/qtwebchannel/qwebchannel.js")
+        if not f.open(QIODevice.OpenModeFlag.ReadOnly):
+            raise RuntimeError("ไม่พบ qwebchannel.js")
+        sc = QWebEngineScript(); sc.setName("mt"); sc.setWorldId(WORLD)
+        sc.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
+        sc.setSourceCode(bytes(f.readAll()).decode() + (APP / "inject.js").read_text("utf-8"))
+        self.page.scripts().insert(sc)
+
+        self.view.urlChanged.connect(self._url)
+        self.view.titleChanged.connect(lambda t: self.setWindowTitle(f"{t} – Manga Translator"))
+        self.page.loadStarted.connect(self._load_started)
+        for key, fn in (("F5", self.view.reload), ("F11", self._toggle_full), ("Ctrl+L", self._focus_addr)):
+            QShortcut(QKeySequence(key), self, activated=fn)
+        t = QTimer(self); t.timeout.connect(lambda: self.count.setText(f"บล็อกแล้ว {self.ads.blocked}")); t.start(1000)
+        day = QTimer(self); day.timeout.connect(self._maintain); day.start(6 * 3600 * 1000)
+        self.updated.connect(lambda v: self.statusBar().addPermanentWidget(QLabel(f"เวอร์ชัน {v} จะติดตั้งเมื่อเปิดครั้งหน้า")))
+        self._maintain(); self.bridge.warm_up()
+        self.view.load(QUrl(url)) if url else self.home()
+
+    def mode(self):
+        return "images" if self.a_images.isChecked() else "page" if self.a_page.isChecked() else "off"
+
+    def _mode_changed(self, _=None):
+        if self.changing:
+            return
+        self.host_modes[self.host] = self.mode()
+        self._js(f"setMode({json.dumps(self.mode())})")
+        if self.mode() == "off":
+            self.msg.setText("หยุดแปลแล้ว")
+
+    def _set_mode(self, mode):
+        self.changing = True
+        self.a_images.setChecked(mode == "images"); self.a_page.setChecked(mode == "page")
+        self.changing = False
+
+    def _set_keep(self, action):
+        n = self.cfg["keep_days"] = action.data()
+        save_config(self.cfg)
+        self.msg.setText(f"จะลบคำแปลที่เก่ากว่า {action.text()} ทุกครั้งที่เปิดโปรแกรม" if n else "จะเก็บคำแปลไว้ตลอด")
+
+    def _clear_saved(self):
+        if QMessageBox.question(self, "ล้างคำแปลที่เก็บไว้", "ลบคำแปลที่เก็บไว้ทั้งหมดหรือไม่\nครั้งหน้าที่เปิดอ่าน AI จะต้องแปลใหม่ "
+                                "ข้อมูลเรื่องที่คุณเขียนไว้จะไม่ถูกลบ") == QMessageBox.StandardButton.Yes:
+            self.bridge.engine.forget(time.time() + 1)
+            self.msg.setText("ล้างคำแปลที่เก็บไว้แล้ว")
+
+    def series(self):
+        """(คีย์ของประวัติบทพูด, ข้อมูลเรื่อง) ของหน้าที่เปิดอยู่"""
+        title = self.page.title().casefold()
+        for name in sorted(self.saved_series, key=len, reverse=True):
+            if name.casefold() in title:
+                return name, self.saved_series[name]
+        return self.host, ""
+
+    def _edit_series(self):
+        name = self.series()[0]
+        if name not in self.saved_series:  # เดาชื่อเรื่องจากชื่อหน้า โดยตัดชื่อเว็บและเลขตอนออก
+            parts = [p.strip() for p in re.split(r"\s+[-–—|]\s+", self.page.title())]
+            parts = [p for p in parts if p and p.casefold().replace(" ", "") not in self.host and not re.match(r"(vol|ch|chapter|page|\d)", p, re.I)]
+            name = parts[-1] if parts else ""
+        d = SeriesDialog(self, self.saved_series, name)
+        if d.exec() and (name := d.name.currentText().strip()):
+            notes = d.notes.toPlainText().strip()
+            if notes:
+                self.saved_series[name] = notes
+            else:
+                self.saved_series.pop(name, None)
+            self.series_path.write_text(json.dumps(self.saved_series, ensure_ascii=False, indent=2), "utf-8")
+            self._js("redo()")
+
+    def _js(self, call):
+        self.page.runJavaScript(f"window.__mt && __mt.{call}", WORLD)
+
+    def _maintain(self):
+        self.ads.refresh()
+        def go():
+            try:
+                if v := updater.check(self.cfg["update_repo"]):
+                    self.updated.emit(v)
+            except Exception:
+                logging.exception("ตรวจอัปเดตไม่สำเร็จ")
+        threading.Thread(target=go, daemon=True).start()
+
+    def _toggle_ads(self, on):
+        self.ads.enabled = on; self.view.reload()
+
+    def _load_started(self):
+        self.bridge.gen += 1; self.popup.hide()
+
+    def _url(self, u):
+        web = u.scheme() in ("http", "https")
+        self.addr.setText(u.toString() if web else ""); self.addr.setCursorPosition(0)
+        if u.host() != self.host:  # แต่ละเว็บจำโหมดของตัวเอง เว็บใหม่เริ่มที่ยังไม่แปล
+            self.host = u.host(); self._set_mode(self.host_modes.get(self.host, "off"))
+            self.msg.setText("เลือก แปลรูป หรือ แปลทั้งหน้า เมื่อพร้อม" if web and self.mode() == "off" else "")
+
+    def home(self):
+        links = "".join(f'<a href="{html.escape(u, True)}">{html.escape(n)}</a>' for n, u in self.cfg["bookmarks"].items()
+                        if u.startswith(("https://", "http://")))
+        self.view.setHtml("""<!doctype html><meta charset=utf-8><title>หน้าแรก</title><style>
+body{font:17px/1.7 'Leelawadee UI',sans-serif;max-width:620px;margin:14vh auto;padding:0 24px;color:#222;background:#faf8f5}
+h1{font-size:26px;margin:0 0 4px} a{display:block;padding:12px 16px;margin:8px 0;border:1px solid #d8d2c8;border-radius:6px;color:#a8330f;text-decoration:none;background:#fff}
+a:hover,a:focus{border-color:#a8330f} dt{font-weight:600;margin-top:10px} dd{margin:0;color:#555}
+@media(prefers-color-scheme:dark){body{background:#1d1c1a;color:#eee}a{background:#282623;border-color:#45413b;color:#ff9b78}dd{color:#b5afa5}}</style>
+<h1>อยากอ่านอะไรดี</h1><p>พิมพ์ที่อยู่เว็บหรือคำค้นที่ช่องด้านบน หรือเปิดจากที่บันทึกไว้</p>""" + links + """
+<dl><dt>แปลรูป (F2)</dt><dd>สำหรับมังงะ แปลบทพูดแล้ววางทับบนภาพ</dd><dt>แปลทั้งหน้า (F3)</dt><dd>สำหรับเอกสารและบทความภาษาอื่น</dd></dl>""")
+        self._focus_addr()
+
+    def _go(self):
+        t = self.addr.text().strip()
+        if not t:
+            return
+        if " " in t or ("." not in t and "localhost" not in t):
+            q = QUrl("https://duckduckgo.com/"); q.setQuery("q=" + bytes(QUrl.toPercentEncoding(t)).decode()); self.view.load(q)
+        else:
+            self.view.load(QUrl.fromUserInput(t))
+
+    def _new_window(self, req):
+        """ลิงก์ในเว็บเดียวกันเปิดต่อในหน้าเดิม ป๊อปอัปข้ามเว็บไม่เปิดเอง ต้องกดยืนยันที่แถบล่าง"""
+        url, here = req.requestedUrl(), self.view.url()
+        if not req.isUserInitiated() or url.scheme() not in ("http", "https"):
+            return
+        if url.host() == here.host():
+            self.view.load(url)
+        elif self.ads.matches(url.toString(), here.toString(), "popup") or self.ads.matches(url.toString(), here.toString(), "sub_frame"):
+            self.ads.blocked += 1
+        else:
+            self.popup.setText(f"เปิดลิงก์ไป {url.host()}")
+            try: self.popup.clicked.disconnect()
+            except (RuntimeError, TypeError): pass
+            self.popup.clicked.connect(lambda: self.view.load(url)); self.popup.show()
+
+    def _focus_addr(self):
+        self.addr.setFocus(); self.addr.selectAll()
+
+    def _chrome(self, show):
+        self.bar.setVisible(show); self.statusBar().setVisible(show)
+
+    def _fullscreen(self, req):
+        req.accept(); self._chrome(not req.toggleOn())
+        self.showFullScreen() if req.toggleOn() else self.showNormal()
+
+    def _toggle_full(self):
+        full = self.isFullScreen(); self._chrome(full); self.showNormal() if full else self.showFullScreen()
+
+    def closeEvent(self, e):
+        self.bridge.gen += 1
+        for p in (self.bridge.pool, self.bridge.text_pool):
+            p.shutdown(wait=False, cancel_futures=True)
+        self.view.setPage(None); self.page.deleteLater()  # หน้าเว็บต้องปิดก่อน profile
+        super().closeEvent(e)
+
+
+def icon():
+    p = QPixmap(64, 64); p.fill(QColor("#e4572e")); q = QPainter(p); q.setPen(QColor("white"))
+    f = QFont("Leelawadee UI"); f.setPixelSize(46); f.setBold(True); q.setFont(f)
+    q.drawText(p.rect(), Qt.AlignmentFlag.AlignCenter, "ท"); q.end(); return QIcon(p)
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
+                        handlers=[RotatingFileHandler(DATA / "app.log", maxBytes=500_000, backupCount=1, encoding="utf-8")])
+    sys.excepthook = lambda *a: logging.error("uncaught", exc_info=a)
+    app = QApplication(sys.argv[:1]); app.setWindowIcon(icon())
+    win = Window(load_config(), sys.argv[1] if len(sys.argv) > 1 else None); win.show()
+    # เปิดได้ครบและทำงานเกิน 5 วินาที = เวอร์ชันนี้ใช้ได้ launcher จะไม่ย้อนกลับ
+    QTimer.singleShot(5000, lambda: (DATA / "healthy").write_text(VERSION))
+    return app, win
+
+
+def finish(app, win, code):
+    """ปิดหน้าเว็บและ profile ให้บันทึกคุกกี้ก่อน แล้วจบโปรเซสทันที ไม่รอเธรด AI ที่อาจค้างอยู่"""
+    from PySide6.QtCore import QEvent
+    win.view.deleteLater(); app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    win.profile.deleteLater(); app.sendPostedEvents(None, QEvent.Type.DeferredDelete); app.processEvents()
+    logging.shutdown()
+    k = ctypes.windll.kernel32
+    k.GetCurrentProcess.restype = ctypes.c_void_p; k.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    k.TerminateProcess(k.GetCurrentProcess(), code)
+
+
+if __name__ == "__main__":
+    app, win = main()
+    finish(app, win, app.exec())
