@@ -10,13 +10,14 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPaint
 
 from common import DATA
 
-CACHE_FORMAT = 5
+CACHE_FORMAT = 7
 TILE, OVERLAP = 1800, 240
 
 
 @dataclass
 class Line:
     x0: float; y0: float; x1: float; y1: float; text: str
+    quad: object = None  # มุมทั้งสี่ตามแนวเอียงของตัวหนังสือ
     @property
     def vertical(self): return (self.y1 - self.y0) > 1.8 * (self.x1 - self.x0) and len(self.text) > 1
     @property
@@ -54,7 +55,7 @@ class Ocr:
                 b = np.asarray(box)
                 x0, y0, x1, y1 = b[:, 0].min(), b[:, 1].min() + top, b[:, 0].max(), b[:, 1].max() + top
                 if score >= 0.6 and text.strip() and lo <= (y0 + y1) / 2 < hi:
-                    lines.append(Line(x0, y0, x1, y1, text.strip()))
+                    lines.append(Line(x0, y0, x1, y1, text.strip(), (b + (0, top)).astype(np.float32)))
         return lines
 
 
@@ -74,6 +75,11 @@ def in_rows(items, cy, cx, tolerance):
 
 def group(lines, shape, rtl=True):
     """รวมบรรทัดที่อยู่ชิดกันและขนาดใกล้กันเป็นบอลลูนเดียว แล้วเรียงตามลำดับการอ่าน"""
+    # จุดหรือขีดของตัวอักษรใหญ่ที่ OCR อ่านซ้ำเป็นข้อความเล็กข้างในตัวมันเอง
+    lines = [a for a in lines if not any(
+        b.quad is not None and a.size < 0.4 * b.size and
+        all(cv2.pointPolygonTest(b.quad, p, True) > -0.05 * b.size for p in ((a.x0, a.y0), (a.x1, a.y0), (a.x1, a.y1), (a.x0, a.y1)))
+        for b in lines)]
     parent = list(range(len(lines)))
     def find(i):
         while parent[i] != i:
@@ -88,7 +94,7 @@ def group(lines, shape, rtl=True):
             gx = max(a.x0, b.x0) - min(a.x1, b.x1)
             gy = max(a.y0, b.y0) - min(a.y1, b.y1)
             across, along = (gx, gy) if a.vertical else (gy, gx)
-            if (across < 0.8 * s and along < -0.3 * s) or (across < -0.6 * s and along < 0.6 * s):
+            if (across < 0.8 * s and along < -0.3 * s) or (across < -0.6 * s and along < (0.6 if a.vertical else 0.3) * s):
                 parent[find(i)] = find(j)
     groups = {}
     for i, l in enumerate(lines):
@@ -117,6 +123,22 @@ class LlmError(Exception):
 def lms_exe():
     p = Path.home() / ".lmstudio/bin/lms.exe"
     return str(p) if p.exists() else shutil.which("lms")
+
+
+# เทียบกับคำสั่งภาษาอังกฤษบนหน้าจริงแล้ว สั่งเป็นไทยพร้อมตัวอย่างได้น้ำเสียงประชดและสำนวนที่คนไทยพูดกันมากกว่า
+COMIC_THAI = """คุณเป็นนักแปลมังงะมืออาชีพ แปลบทพูดเป็นภาษาไทยแบบที่คนไทยพูดกันจริง คนอ่านต้องเข้าใจทันทีโดยไม่ต้องเห็นต้นฉบับ
+- ดูภาพประกอบว่าใครพูดกับใคร อายุ เพศ อารมณ์ แล้วเลือกสรรพนามกับคำลงท้ายให้เข้ากัน ตัวละครเดิมใช้แบบเดิมตลอด
+- จับเจตนาก่อน (ประชด แซว บ่น ตกใจ ลังเล) แล้วเขียนใหม่เป็นประโยคไทยที่สื่อเจตนานั้น ห้ามแปลทีละคำหรือเรียงคำตามต้นฉบับ
+- สำนวนให้แปลความหมายของสำนวน ไม่แปลตามตัวอักษร คำอุทานและเสียงประกอบใช้คำที่คนไทยใช้จริง เช่น แกร๊ก ปัง ตุบ
+- อ่านทุกบรรทัดเป็นบทสนทนาต่อเนื่อง คำตอบต้องรับกับคำถามก่อนหน้า
+- ข้อความมาจาก OCR ถ้าสะกดผิดให้เดาคำที่ถูก ชื่อคนใช้คำอ่านเดิมตลอด ความยาวใกล้เคียงต้นฉบับ ไม่ใส่คำอธิบาย
+ตัวอย่าง
+1. OH, GREAT. JUST WHAT I NEEDED. => 1. เยี่ยมไปเลย ซวยซ้ำซวยซ้อน
+2. WELL, AREN'T YOU A RAY OF SUNSHINE. => 2. แหม อารมณ์ดีจังเลยนะ
+3. BORING, THIS CLASS. => 3. คาบนี้น่าเบื่อชะมัด
+4. SHE GETS ON MY NERVES. => 4. ยัยนั่นน่ารำคาญเป็นบ้า
+5. THUD => 5. ตุบ
+ตอบด้วยเลขข้อเดิม ข้อละหนึ่งบรรทัด เฉพาะคำแปลภาษาไทย"""
 
 
 class Translator:
@@ -163,7 +185,7 @@ class Translator:
         body = {"model": self.model, "temperature": 0.2, "stream": True, "reasoning_effort": "none",
                 "max_tokens": 200 + sum(40 + 3 * len(t) for t in texts),
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
-        got, buf = {}, ""
+        got, buf, loose = {}, "", 0
         def take(line):
             m = re.match(r"\s*(\d+)\s*[.):]\s*(.+)", line)
             if m and 0 <= (i := int(m[1]) - 1) < len(texts) and i not in got:
@@ -185,10 +207,15 @@ class Translator:
                     take(line)
                 if len(got) == len(texts):  # ครบแล้ว: หยุดเลย บางครั้งโมเดลเริ่มเขียนรายการเดิมซ้ำ
                     return got
+                loose += sum(bool(x.strip()) for x in full)
+                if loose >= 3 and not got:  # ตอบโดยไม่ใส่เลขข้อ จับคู่กับบอลลูนไม่ได้ ไม่ต้องรอจนจบ
+                    logging.warning("LLM replied without line numbers")
+                    return got
         take(buf)
         return got
 
-    def _ask_all(self, system, texts, on_line, image=None):
+    def _ask_all(self, system, texts, on_line, image=None, retry=None):
+        """retry: คำสั่งแบบสั้นกว่าที่ใช้ถามซ้ำเมื่อได้คำตอบไม่ครบ"""
         def attempt():
             with self.init:
                 self.ensure_ready()
@@ -200,7 +227,7 @@ class Translator:
             got = attempt()
         missing = [i for i in range(len(texts)) if i not in got]
         if missing:
-            more = self._ask(system, [texts[i] for i in missing], lambda k, t: on_line(missing[k], t), image)
+            more = self._ask(retry or system, [texts[i] for i in missing], lambda k, t: on_line(missing[k], t), image)
             got.update({missing[k]: t for k, t in more.items()})
         return got
 
@@ -213,13 +240,18 @@ class Translator:
                   "match, the same way every time for the same character. Translate the meaning in context, not word by word. "
                   "Keep names consistent and keep each translation about as short as the original. Never add notes or speaker "
                   f"names. Reply with the same numbers, one line each, {lang} only.")
+        if lang.lower() == "thai":
+            system = COMIC_THAI
         if notes:
             system += "\n\nWhat the reader wrote about this series (names, relationships, pronouns to use):\n" + notes[:3000]
+        plain = system
         with self.lock:
             past = self.history(series)
             if past:
                 system += "\n\nEarlier dialogue in this series, for context only:\n" + "\n".join(f"{a} => {b}" for a, b in past)
-            got = self._ask_all(system, texts, on_line, image)
+                # บทเก่าไม่มีเลขข้อ โมเดลเลยเลียนแบบแล้วลืมใส่เลข ต้องย้ำไว้ท้ายสุด
+                system += "\n\nNow translate only the new numbered lines. Start every reply line with its number, like \"1. ...\"."
+            got = self._ask_all(system, texts, on_line, image, plain)
             past.extend((texts[i], got[i]) for i in sorted(got))
         return got
 
@@ -340,16 +372,22 @@ def render(img, bubble, text, font_name, others=()):
         mx += 2 * size
     X0, Y0, X1, Y1 = int(max(0, x0 - mx)), int(max(0, y0 - my)), int(min(W, x1 + mx)), int(min(H, y1 + my))
     roi = img[Y0:Y1, X0:X1].copy()
-    pad = max(2, int(size * 0.12))
-    mask = np.zeros(roi.shape[:2], np.uint8)
+    pad = min(10, max(2, int(size * 0.12)))
+    mask, core = np.zeros(roi.shape[:2], np.uint8), np.zeros(roi.shape[:2], np.uint8)
     for l in bubble.lines:
-        cv2.rectangle(mask, (int(l.x0 - X0 - pad), int(l.y0 - Y0 - pad)), (int(l.x1 - X0 + pad), int(l.y1 - Y0 + pad)), 255, -1)
+        (cx, cy), (w, h), angle = cv2.minAreaRect(l.quad)
+        k = min(w, h) * 0.25  # แกนกลางของบรรทัด: ตัวหนังสือผ่านแน่ เส้นขอบบอลลูนไม่ผ่าน
+        for m, dw, dh in ((mask, 2 * pad, 2 * pad), (core, -2 * k, -2 * k)):
+            cv2.fillConvexPoly(m, cv2.boxPoints(((cx - X0, cy - Y0), (max(1, w + dw), max(1, h + dh)), angle)).round().astype(np.int32), 255)
     ring = cv2.subtract(cv2.dilate(mask, np.ones((5, 5), np.uint8)), mask) > 0
     inside = roi[ring] if ring.any() else roi.reshape(-1, 3)
     bg = np.median(inside, axis=0)
     flat = (np.abs(inside.astype(int) - bg).max(axis=1) < 28).mean() > 0.8
     # เส้นรัศมีรอบบอลลูนทำให้ขอบดูไม่เรียบ ทั้งที่พื้นหลังตัวหนังสือเป็นสีเดียว
     flat = flat or (np.abs(roi[mask > 0].astype(int) - bg).max(axis=1) < 16).mean() > 0.5
+    # โลโก้หรือเสียงประกอบขนาดใหญ่บนภาพ: ลบแล้วภาพจะเบลอเป็นปื้น จึงคงไว้และวางคำแปลเล็กๆ ที่ขอบล่าง
+    big = size > 0.08 * min(H, 1.5 * W)
+    logo = big and not flat
     if flat:
         # ลบเฉพาะชิ้นที่อยู่ในกรอบข้อความ ชิ้นที่ยื่นออกไป (เส้นขอบบอลลูน) เก็บไว้
         off = (np.abs(roi.astype(int) - bg).max(axis=2) > 10).astype(np.uint8)
@@ -360,10 +398,22 @@ def render(img, bubble, text, font_name, others=()):
         text_part[0] = False
         k3 = np.ones((3, 3), np.uint8)
         art = (~text_part)[lab] & (lab > 0)
+        # ตัวหนังสือที่แตะลายเส้นจะติดเป็นชิ้นเดียวกับภาพ: ถ้าชิ้นนั้นผ่านแกนกลางบรรทัด ให้ลบส่วนที่อยู่ในกรอบด้วย
+        crossing = np.bincount(lab[core > 0], minlength=n) > max(6, 0.01 * (core > 0).sum())
+        crossing[0] = False
+        # แต่เก็บพื้นที่ทึบที่หนากว่าเส้นตัวหนังสือไว้ (ผมดำ เสื้อดำ) ภาพจะได้ไม่แหว่งเป็นเหลี่ยม
+        d = max(9, int(size * 0.55)) | 1
+        solid = cv2.morphologyEx(off, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (d, d))) > 0
+        # ตัวใหญ่ที่วาดติดกับภาพ: กรอบใหญ่จนลบแล้วผมหรือกรอบภาพหายไปด้วย จึงคงไว้แบบโลโก้
+        logo = big and (art & crossing[lab] & (mask > 0)).sum() > 0.1 * ((lab > 0) & (mask > 0)).sum()
+        art &= solid | ~(crossing[lab] & (mask > 0))
         # ทาเต็มกรอบ (ไม่ใช่แค่ตัวอักษร) ไม่อย่างนั้นขอบตัวอักษรเดิมจะโผล่เป็นรอยจางเมื่อเบราว์เซอร์ย่อภาพ
         painted = cv2.bitwise_and(mask, cv2.bitwise_not(cv2.dilate(art.astype(np.uint8) * 255, k3)))
         painted |= cv2.dilate(text_part[lab].astype(np.uint8) * 255, k3)
-        roi[painted > 0] = bg
+        if not logo:
+            roi[painted > 0] = bg
+    elif logo:
+        pass
     else:  # ข้อความทับลายเส้น: ลบเฉพาะตัวอักษรแล้วเติมพื้นหลัง
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
         t, _ = cv2.threshold(gray[mask > 0].reshape(-1, 1), 0, 255, cv2.THRESH_OTSU)
@@ -372,6 +422,8 @@ def render(img, bubble, text, font_name, others=()):
         ink = cv2.dilate(cv2.bitwise_and(ink, mask), np.ones((3, 3), np.uint8), iterations=max(1, int(size / 14)))
         roi = cv2.inpaint(roi, ink, 3, cv2.INPAINT_TELEA)
         painted = ink
+    if logo:
+        flat, painted = False, np.zeros_like(mask)
     # ขยายกรอบข้อความออกไปเท่าที่ยังเป็นพื้นบอลลูนสีเดียวกัน
     l, t, r, b = int(x0 - X0), int(y0 - Y0), int(np.ceil(x1 - X0)), int(np.ceil(y1 - Y0))
     if flat:
@@ -388,10 +440,25 @@ def render(img, bubble, text, font_name, others=()):
             if grow[3]: grow[3] = b < rh - 2 and ok[b + 1, l:r].all(); b += grow[3]
         m = int(min(size * 0.2, (r - l) * 0.06))
         l, r, t, b = l + m, r - m, t + m // 2, b - m // 2
+    max_px = min(size * 1.15, 60)
+    if logo:
+        max_px = min(size * 0.3, 40)
+        # วางคำแปลในที่ว่างใกล้ๆ: ลายเส้นน้อย ไม่ทับข้อความใด และไม่ไกลจากตัวอักษรเดิม
+        _, fm, lines, step = layout(text, font_name, r - l, max_px * 1.5, max(12, max_px))
+        rh, rw = roi.shape[:2]
+        cw = min(rw, int(max(fm.horizontalAdvance(s) for s in lines) + max_px * 0.6)); ch = min(rh, int(step * len(lines) + max_px * 0.2))
+        busy = np.minimum(np.abs(cv2.Laplacian(cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY), cv2.CV_32F)), 255) + 0.3 * np.abs(roi.astype(np.float32) - bg.astype(np.float32)).max(axis=2)
+        for a, b0, c, d in [(l, t, r, b)] + [tuple(int(v) for v in (o.box[0] - X0, o.box[1] - Y0, o.box[2] - X0, o.box[3] - Y0)) for o in others]:
+            busy[max(0, b0):max(0, d), max(0, a):max(0, c)] = 1000
+        cost = cv2.boxFilter(busy, -1, (cw, ch), anchor=(0, 0), borderType=cv2.BORDER_CONSTANT)[:rh - ch + 1, :rw - cw + 1]
+        yy, xx = np.mgrid[:cost.shape[0], :cost.shape[1]]
+        far = np.maximum(0, np.maximum(t - (yy + ch), yy - b)) + 0.5 * np.abs(xx + cw / 2 - (l + r) / 2)
+        t, l = (int(v) for v in np.unravel_index(np.argmin(cost + 0.1 * far), cost.shape))
+        r, b = l + cw, t + ch
     rgba = np.dstack([cv2.cvtColor(roi, cv2.COLOR_BGR2RGB), painted]).copy()
     rh, rw = rgba.shape[:2]
     q = QImage(rgba.data, rw, rh, rw * 4, QImage.Format.Format_RGBA8888).copy()
-    font, fm, lines, step = layout(text, font_name, max(20, r - l), max(12, b - t), max(12, min(size * 1.15, 60)))
+    font, fm, lines, step = layout(text, font_name, max(20, r - l), max(12, b - t), max(12, max_px))
     light = bg.mean() < 110
     ink_c, halo = (QColor("white"), QColor("black")) if light else (QColor("black"), QColor("white"))
     p = QPainter(q)
@@ -401,8 +468,9 @@ def render(img, bubble, text, font_name, others=()):
     for line in lines:
         path.addText(QPointF((l + r) / 2 - fm.horizontalAdvance(line) / 2, y), font, line)
         y += step
-    if not flat:
-        p.strokePath(path, QPen(halo, max(3.0, font.pixelSize() / 5), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    if flat:  # สีเดียวกับพื้นบอลลูน จึงมองไม่เห็นในบอลลูนปกติ แต่ช่วยให้อ่านออกเมื่ออยู่บนลายเส้น
+        halo = QColor(int(bg[2]), int(bg[1]), int(bg[0]))
+    p.strokePath(path, QPen(halo, max(3.0, font.pixelSize() / 5), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
     p.fillPath(path, ink_c)
     p.end()
     buf = QBuffer(); buf.open(QIODevice.OpenModeFlag.WriteOnly); q.save(buf, "PNG")

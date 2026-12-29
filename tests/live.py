@@ -1,6 +1,6 @@
-"""python tests/live.py URL images|page ชื่อไฟล์ : เปิดเว็บจริง เลือกโหมด แล้วเก็บภาพหน้าจอ"""
+"""python tests/live.py URL images|page ชื่อไฟล์ [จำนวนครั้งที่เลื่อน] : เปิดเว็บจริง เลือกโหมด แล้วเก็บภาพหน้าจอ"""
 import os,sys,tempfile,time
-url,mode,name=sys.argv[1:4]; os.environ["MANGA_TRANSLATOR_DATA"]=os.environ.get("KEEP") or tempfile.mkdtemp(); sys.path[:0]=["app"]; sys.argv=["x",url]
+url,mode,name=sys.argv[1:4]; screens=int((sys.argv[4:] or [0])[0]); os.environ["MANGA_TRANSLATOR_DATA"]=os.environ.get("KEEP") or tempfile.mkdtemp(); sys.path[:0]=["app"]; sys.argv=["x",url]
 import main as M
 from PySide6.QtCore import QEventLoop,QTimer
 app,win=M.main()
@@ -23,7 +23,8 @@ if os.environ.get("DUMP"):
 G="JSON.stringify([scrollY,document.documentElement.scrollWidth,innerWidth])"; print("scroll/width before",js(G))
 n=[];t=time.time(); win.bridge.patch.connect(lambda *a:n.append(time.time()-t)); win.bridge.text.connect(lambda *a:n.append(time.time()-t))
 if mode!="none":
-    (win.a_images if mode=="images" else win.a_page).trigger(); wait(lambda:n,25); wait(lambda:False,14)
+    (win.a_images if mode=="images" else win.a_page).trigger(); wait(lambda:n,25); wait(lambda:False,2 if screens else 14)
+    for _ in range(screens): js("scrollBy(0,innerHeight*1.5)"); wait(lambda:False,3)
 print("scroll/width after",js(G))
 print("pieces",len(n),"first",n and round(n[0],2),"|",win.msg.text(),"| blocked",win.ads.blocked)
 win.view.grab().save(f"tests/{name}.png"); print((M.DATA/"app.log").read_text("utf-8")[-1500:]); win.close(); M.finish(app,win,0)
