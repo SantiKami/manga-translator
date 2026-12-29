@@ -3,8 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 from logging.handlers import RotatingFileHandler
 
 import requests
-from PySide6.QtCore import QFile, QIODevice, QObject, QTimer, QUrl, QUrlQuery, Qt, Signal, Slot
-from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QPixmap, QPainter, QColor, QFont, QShortcut
+from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QPointF, QTimer, QUrl, QUrlQuery, Qt, Signal, Slot
+from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QNativeGestureEvent, QPointingDevice, QPixmap, QPainter, QColor, QFont, QShortcut
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineScript, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -18,6 +18,10 @@ from engine import Engine, ModelMissing
 
 WORLD = QWebEngineScript.ScriptWorldId.ApplicationWorld.value
 MAX_IMAGE = 40 * 1024 * 1024
+ZOOMS = (.25, .33, .5, .67, .8, .9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5)
+# [กำลังขยายแบบแว่น, มีภาพใหญ่ในจอไหม]
+ZOOM_STATE = """JSON.stringify([visualViewport.scale, [...document.images].some(i => { const r = i.getBoundingClientRect();
+  return Math.min(r.right, innerWidth) - Math.max(r.left, 0) >= 250 && Math.min(r.bottom, innerHeight) - Math.max(r.top, 0) >= 250; })])"""
 
 
 def search_url(words):
@@ -184,6 +188,12 @@ class Window(QMainWindow):
         self.star = QToolButton(); self.star.setText("☆"); self.star.setMenu(self.marks_menu)
         self.star.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         self.star.clicked.connect(self._toggle_mark); bar.addWidget(self.star)
+        for text, tip, fn in (("−", "ย่อ (Ctrl+−)", lambda: self._zoom(-1)), ("100%", "กลับเป็น 100% (Ctrl+0)", lambda: self._zoom(0)),
+                              ("+", "ขยาย (Ctrl++) หรือ Ctrl+ล้อเมาส์", lambda: self._zoom(1))):
+            a = QAction(text, self); a.setToolTip(tip); a.triggered.connect(lambda _=0, f=fn: f()); bar.addAction(a)
+            if text == "100%":
+                self.a_zoom = a
+        self.zooms, self.zoom_last, self.wheel = {}, (0, 1), 0  # {เว็บ: (ซูมหน้า, แว่นขยาย)}, (เวลา, แว่นขยาย) ล่าสุด
         def toggle(text, tip, key, checked, fn):
             a = QAction(text, self, checkable=True, checked=checked); a.setToolTip(f"{tip} ({key})")
             a.setShortcut(QKeySequence(key)); a.toggled.connect(fn); bar.addAction(a); return a
@@ -240,11 +250,17 @@ class Window(QMainWindow):
         sc.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
         sc.setSourceCode(bytes(f.readAll()).decode() + (APP / "inject.js").read_text("utf-8"))
         self.page.scripts().insert(sc)
+        # การถ่างนิ้วถูกส่งให้เว็บเป็น wheel+ctrl ก่อน ถ้าเว็บยกเลิกจะซูมไม่ได้ จึงหยุดไว้ก่อนถึงสคริปต์ของเว็บ
+        keep = QWebEngineScript(); keep.setName("mt-zoom"); keep.setWorldId(WORLD); keep.setRunsOnSubFrames(True)
+        keep.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+        keep.setSourceCode("addEventListener('wheel', e => { if (e.ctrlKey) e.stopImmediatePropagation(); }, { capture: true, passive: true });")
+        self.page.scripts().insert(keep)
 
         self.view.urlChanged.connect(self._url)
         self.view.titleChanged.connect(lambda t: self.setWindowTitle(f"{t} – Manga Translator"))
-        self.page.loadStarted.connect(self._load_started)
-        for key, fn in (("F5", self.view.reload), ("F11", self._toggle_full), ("Ctrl+L", self._focus_addr), ("Ctrl+D", self._toggle_mark)):
+        self.page.loadStarted.connect(self._load_started); self.page.loadFinished.connect(lambda _: self._restore_zoom(self.bridge.gen))
+        for key, fn in (("F5", self.view.reload), ("F11", self._toggle_full), ("Ctrl+L", self._focus_addr), ("Ctrl+D", self._toggle_mark),
+                        ("Ctrl++", lambda: self._zoom(1)), ("Ctrl+=", lambda: self._zoom(1)), ("Ctrl+-", lambda: self._zoom(-1)), ("Ctrl+0", lambda: self._zoom(0))):
             QShortcut(QKeySequence(key), self, activated=fn)
         t = QTimer(self); t.timeout.connect(lambda: self.count.setText(f"บล็อกแล้ว {self.ads.blocked}")); t.start(1000)
         day = QTimer(self); day.timeout.connect(self._maintain); day.start(6 * 3600 * 1000)
@@ -359,6 +375,58 @@ class Window(QMainWindow):
             self.msg.setText("Google ขอให้ยืนยันว่าเป็นคน ถ้ากดแล้วไม่ผ่าน ให้ค้นต่อใน DuckDuckGo")
             self._offer("ค้นคำนี้ใน DuckDuckGo", search_url(words))
 
+    def _zoom(self, step, at=None):
+        """step 1 ขยาย, -1 ย่อ, 0 กลับ 100%; at = จุดที่ให้อยู่กับที่
+        เว็บมังงะมักย่อภาพกลับให้พอดีจอ ซูมหน้าเว็บแล้วภาพเท่าเดิม หน้าที่มีภาพใหญ่จึงขยายแบบแว่น (ถ่างนิ้ว) ซึ่งเว็บห้ามไม่ได้"""
+        def go(state):
+            mag, image = json.loads(state or "[1, false]")
+            if time.monotonic() - self.zoom_last[0] < 0.6:  # กดรัว: ค่าที่หน้าเว็บบอกยังตามไม่ทัน
+                mag = self.zoom_last[1]
+            page, was = self.view.zoomFactor(), mag
+            def near(v):
+                rest = [z for z in ZOOMS if (z > v + .01 if step > 0 else z < v - .01)]
+                return (min(rest) if step > 0 else max(rest)) if rest else v
+            if step == 0:
+                page = mag = 1
+            elif mag > 1.01 or (step > 0 and image and page > .99):
+                mag = min(4, max(1, near(mag)))  # เบราว์เซอร์ขยายแบบแว่นได้ไม่เกิน 4 เท่า
+            else:
+                page = near(page)
+            self._apply_zoom(page, mag, was, at)
+        self.page.runJavaScript(ZOOM_STATE, WORLD, go)
+
+    def _apply_zoom(self, page, mag, was, at=None):
+        if abs(page - self.view.zoomFactor()) > .001:
+            self.view.setZoomFactor(page)
+        w = self.view.focusProxy()
+        if w and abs(mag / was - 1) > .001:
+            at = at or QPointF(w.width() / 2, w.height() / 2)
+            for kind, v in ((Qt.NativeGestureType.BeginNativeGesture, 0), (Qt.NativeGestureType.ZoomNativeGesture, mag / was - 1),
+                            (Qt.NativeGestureType.EndNativeGesture, 0)):
+                QApplication.sendEvent(w, QNativeGestureEvent(kind, QPointingDevice.primaryPointingDevice(), 2, at, at, QPointF(w.mapToGlobal(at)), v, QPointF()))
+        self.zoom_last = time.monotonic(), mag
+        self.zooms[self.host] = page, mag
+        self.a_zoom.setText(f"{round(page * mag * 100)}%")
+
+    def _restore_zoom(self, gen, tries=5):
+        """เปลี่ยนตอนแล้วเบราว์เซอร์คืนเป็น 100% จึงใส่ค่าที่ตั้งไว้ของเว็บนี้กลับ เช็กซ้ำเพราะบางครั้งถูกคืนหลังโหลดเสร็จ"""
+        if gen != self.bridge.gen:  # ไปหน้าอื่นแล้ว
+            return
+        if w := self.view.focusProxy():
+            w.installEventFilter(self)
+        page, mag = self.zooms.get(self.host, (1, 1))
+        self.page.runJavaScript(ZOOM_STATE, WORLD, lambda s: self._apply_zoom(page, mag, json.loads(s)[0] if s else 1, QPointF(self.view.width() / 2, 0)))
+        if tries:
+            QTimer.singleShot(300, lambda: self._restore_zoom(gen, tries - 1))
+
+    def eventFilter(self, o, e):
+        if e.type() == QEvent.Type.Wheel and e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.wheel += e.angleDelta().y()
+            if abs(self.wheel) >= 120:
+                self._zoom(1 if self.wheel > 0 else -1, e.position()); self.wheel = 0
+            return True  # ไม่ส่งต่อให้เว็บ บางเว็บดักไว้ไม่ให้ซูม
+        return super().eventFilter(o, e)
+
     def _saved_name(self):
         """ชื่อที่บันทึกไว้ของหน้าที่เปิดอยู่ หรือ None"""
         url = self.view.url().toString()
@@ -471,7 +539,6 @@ def main():
 
 def finish(app, win, code):
     """ปิดหน้าเว็บและ profile ให้บันทึกคุกกี้ก่อน แล้วจบโปรเซสทันที ไม่รอเธรด AI ที่อาจค้างอยู่"""
-    from PySide6.QtCore import QEvent
     win.view.deleteLater(); app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     win.profile.deleteLater(); app.sendPostedEvents(None, QEvent.Type.DeferredDelete); app.processEvents()
     logging.shutdown()
