@@ -183,6 +183,8 @@ class Translator:
                 *full, buf = buf.split("\n")
                 for line in full:
                     take(line)
+                if len(got) == len(texts):  # ครบแล้ว: หยุดเลย บางครั้งโมเดลเริ่มเขียนรายการเดิมซ้ำ
+                    return got
         take(buf)
         return got
 

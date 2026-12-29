@@ -168,6 +168,10 @@ class Window(QMainWindow):
                               ("⟳", "โหลดใหม่ (F5)", self.view.reload), ("⌂", "หน้าแรก", self.home)):
             a = QAction(text, self); a.setToolTip(tip); a.triggered.connect(lambda _=0, f=fn: f()); bar.addAction(a)
         self.addr = QLineEdit(); self.addr.returnPressed.connect(self._go); bar.addWidget(self.addr)
+        self.marks_menu = QMenu(self); self.marks_menu.aboutToShow.connect(self._fill_marks)
+        self.star = QToolButton(); self.star.setText("☆"); self.star.setMenu(self.marks_menu)
+        self.star.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.star.clicked.connect(self._toggle_mark); bar.addWidget(self.star)
         def toggle(text, tip, key, checked, fn):
             a = QAction(text, self, checkable=True, checked=checked); a.setToolTip(f"{tip} ({key})")
             a.setShortcut(QKeySequence(key)); a.toggled.connect(fn); bar.addAction(a); return a
@@ -220,7 +224,7 @@ class Window(QMainWindow):
         self.view.urlChanged.connect(self._url)
         self.view.titleChanged.connect(lambda t: self.setWindowTitle(f"{t} – Manga Translator"))
         self.page.loadStarted.connect(self._load_started)
-        for key, fn in (("F5", self.view.reload), ("F11", self._toggle_full), ("Ctrl+L", self._focus_addr)):
+        for key, fn in (("F5", self.view.reload), ("F11", self._toggle_full), ("Ctrl+L", self._focus_addr), ("Ctrl+D", self._toggle_mark)):
             QShortcut(QKeySequence(key), self, activated=fn)
         t = QTimer(self); t.timeout.connect(lambda: self.count.setText(f"บล็อกแล้ว {self.ads.blocked}")); t.start(1000)
         day = QTimer(self); day.timeout.connect(self._maintain); day.start(6 * 3600 * 1000)
@@ -301,12 +305,48 @@ class Window(QMainWindow):
     def _url(self, u):
         web = u.scheme() in ("http", "https")
         self.addr.setText(u.toString() if web else ""); self.addr.setCursorPosition(0)
+        self._show_star()
         if u.host() != self.host:  # แต่ละเว็บจำโหมดของตัวเอง เว็บใหม่เริ่มที่ยังไม่แปล
             self.host = u.host(); self._set_mode(self.host_modes.get(self.host, "off"))
             self.msg.setText("เลือก แปลรูป หรือ แปลทั้งหน้า เมื่อพร้อม" if web and self.mode() == "off" else "")
         if words := refused_search(u):
             self.msg.setText("Google ขอให้ยืนยันว่าเป็นคน ถ้ากดแล้วไม่ผ่าน ให้ค้นต่อใน DuckDuckGo")
             self._offer("ค้นคำนี้ใน DuckDuckGo", search_url(words))
+
+    def _saved_name(self):
+        """ชื่อที่บันทึกไว้ของหน้าที่เปิดอยู่ หรือ None"""
+        url = self.view.url().toString()
+        return next((n for n, u in self.cfg["bookmarks"].items() if u == url), None)
+
+    def _show_star(self):
+        web, saved = self.view.url().scheme() in ("http", "https"), self._saved_name() is not None
+        self.star.setText("★" if saved else "☆")
+        self.star.setToolTip("ลบหน้านี้ออกจากที่บันทึกไว้ (Ctrl+D)" if saved else "บันทึกหน้านี้ (Ctrl+D)" if web else "รายการที่บันทึกไว้")
+
+    def _toggle_mark(self):
+        url, name, marks = self.view.url(), self._saved_name(), dict(self.cfg["bookmarks"])
+        if url.scheme() not in ("http", "https"):
+            return
+        if name is not None:
+            del marks[name]
+            self.msg.setText(f"ลบออกแล้ว: {name}")
+        else:
+            base = name = self.page.title().strip() or url.host()
+            n = 2
+            while name in marks:  # คนละหน้าแต่ชื่อซ้ำกัน
+                name = f"{base} ({n})"; n += 1
+            marks[name] = url.toString()
+            self.msg.setText(f"บันทึกแล้ว: {name}")
+        self.cfg["bookmarks"] = marks
+        save_config(self.cfg); self._show_star()
+
+    def _fill_marks(self):
+        self.marks_menu.clear()
+        for name, url in self.cfg["bookmarks"].items():
+            text = name if len(name) <= 60 else name[:59] + "…"
+            self.marks_menu.addAction(text.replace("&", "&&"), lambda u=url: self.view.load(QUrl(u)))
+        if self.marks_menu.isEmpty():
+            self.marks_menu.addAction("ยังไม่มีหน้าที่บันทึกไว้").setEnabled(False)
 
     def home(self):
         links = "".join(f'<a href="{html.escape(u, True)}">{html.escape(n)}</a>' for n, u in self.cfg["bookmarks"].items()
@@ -316,7 +356,7 @@ body{font:17px/1.7 'Leelawadee UI',sans-serif;max-width:620px;margin:14vh auto;p
 h1{font-size:26px;margin:0 0 4px} a{display:block;padding:12px 16px;margin:8px 0;border:1px solid #d8d2c8;border-radius:6px;color:#a8330f;text-decoration:none;background:#fff}
 a:hover,a:focus{border-color:#a8330f} dt{font-weight:600;margin-top:10px} dd{margin:0;color:#555}
 @media(prefers-color-scheme:dark){body{background:#1d1c1a;color:#eee}a{background:#282623;border-color:#45413b;color:#ff9b78}dd{color:#b5afa5}}</style>
-<h1>อยากอ่านอะไรดี</h1><p>พิมพ์ที่อยู่เว็บหรือคำค้นที่ช่องด้านบน หรือเปิดจากที่บันทึกไว้</p>""" + links + """
+<h1>อยากอ่านอะไรดี</h1><p>พิมพ์ที่อยู่เว็บหรือคำค้นที่ช่องด้านบน กดดาวเพื่อบันทึกหน้าที่เปิดอยู่ แล้วจะขึ้นที่นี่</p>""" + links + """
 <dl><dt>แปลรูป (F2)</dt><dd>สำหรับมังงะ แปลบทพูดแล้ววางทับบนภาพ</dd><dt>แปลทั้งหน้า (F3)</dt><dd>สำหรับเอกสารและบทความภาษาอื่น</dd></dl>""")
         self._focus_addr()
 

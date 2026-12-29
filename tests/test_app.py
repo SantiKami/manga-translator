@@ -11,6 +11,7 @@ HTML="""<!doctype html><title>t</title><body style="margin:0;background:#222"><d
 <script src="https://securepubads.g.doubleclick.net/tag/js/gpt.js" onload="adRan=1" onerror="adRan=-1"></script>"""
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(s):
+        s.path=s.path.split("?")[0]
         d=HTML.encode() if s.path=="/" else (Path("tests")/Path(s.path).name).read_bytes() if s.path.endswith(".png") else None
         s.send_response(200 if d else 404); s.send_header("Content-Type","text/html; charset=utf-8" if s.path=="/" else "image/png"); s.end_headers(); s.wfile.write(d or b"")
     def log_message(*a): pass
@@ -72,6 +73,18 @@ s="https://www.google.com/sorry/index?continue=https://www.google.com/search%3Fq
 check("google check page recognised",M.refused_search(QUrl(s))=="ruri dragon raw" and M.refused_search(QUrl("https://www.google.com/search?q=a")) is None and M.refused_search(QUrl("https://evil.test/sorry/?continue=x")) is None)
 went=[]; load=win.view.load; win.view.load=went.append; win._url(QUrl(s)); shown=win.popup.isVisible(); win.popup.click(); win.view.load=load
 check("offers duckduckgo",shown and went and went[0].toString()=="https://duckduckgo.com/?q=ruri dragon raw",went)
+names=lambda:load_config()["bookmarks"]
+from common import load_config
+first=dict(names()); wait(lambda:win.view.title()=="t",5)
+check("star empty on new page",win.star.text()=="☆"); win.star.click()
+check("page saved",win.star.text()=="★" and names().get("t")=="http://other.test:8791/",names())
+win.view.load(QUrl("http://reader.test:8791/?a=1&b=2")); wait(lambda:win.view.url().query()=="a=1&b=2" and win.page.title()=="t",8); s1=win.star.text(); win._toggle_mark()
+check("same title kept apart",s1=="☆" and names().get("t (2)")=="http://reader.test:8791/?a=1&b=2",names())
+win._fill_marks(); check("menu lists all",len(win.marks_menu.actions())==len(first)+2)
+win.home(); wait(lambda:js("document.title")=="หน้าแรก",8); check("home shows saved",js("[...document.links].map(a=>a.href).includes('http://reader.test:8791/?a=1&b=2')") and win.star.text()=="☆"); win.grab().save("tests/app_home.png")
+win._toggle_mark(); check("home itself not saved",len(names())==len(first)+2)
+[a for a in win.marks_menu.actions() if a.text()=="t"][0].trigger(); wait(lambda:win.host=="other.test",8); check("opens from menu, star filled",win.star.text()=="★")
+win.star.click(); check("removed",win.star.text()=="☆" and "t" not in names() and "t (2)" in names())
 from PySide6.QtWidgets import QMessageBox
 E=win.bridge.engine; files=lambda:sorted(p.name for p in E.cache.glob("*.json")); rows=lambda:E.db.execute("select count(*) from t").fetchone()[0]
 check("translations saved",len(files())==2 and rows()>5,(len(files()),rows()))
@@ -84,4 +97,5 @@ menu["7 วัน"].trigger(); Engine(load_config()); check("7 days drops only o
 QMessageBox.question=lambda *a:QMessageBox.StandardButton.No; win._clear_saved(); check("clear cancelled",len(files())==1)
 QMessageBox.question=lambda *a:QMessageBox.StandardButton.Yes; win._clear_saved(); check("clear all",files()==[] and rows()==0)
 win.grab().save("tests/app_window.png")
+(ok or print((M.DATA/"app.log").read_text("utf-8")[-3000:]))
 print("RESULT","ok" if ok else "FAILED",flush=True); win.close(); M.finish(app,win,0 if ok else 1)
