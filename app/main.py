@@ -13,8 +13,8 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBo
 
 import updater
 from adblocker import AdBlocker
-from common import APP, DATA, VERSION, load_config, save_config
-from engine import Engine
+from common import APP, DATA, MODELS, VERSION, load_config, save_config
+from engine import Engine, ModelMissing
 
 WORLD = QWebEngineScript.ScriptWorldId.ApplicationWorld.value
 MAX_IMAGE = 40 * 1024 * 1024
@@ -40,6 +40,7 @@ class Bridge(QObject):
     text = Signal(int, int, str)
     textDone = Signal(int, bool)
     status = Signal(str)
+    switched = Signal(str, str)  # โมเดลที่ขอ, ข้อผิดพลาด ("" = สำเร็จ, "missing" = ยังไม่ได้ดาวน์โหลด)
 
     def __init__(self, win):
         super().__init__(win)
@@ -56,6 +57,17 @@ class Bridge(QObject):
             except Exception as e:
                 logging.exception("warm up"); self.status.emit(f"โหลด AI ไม่สำเร็จ: {e}")
         self.pool.submit(go)
+
+    def switch(self, model):
+        def go():
+            try:
+                self.engine.tr.switch(model); error = ""
+            except ModelMissing:
+                error = "missing"
+            except Exception as e:
+                logging.exception("switch model"); error = str(e) or repr(e)
+            self.switched.emit(model, error)
+        threading.Thread(target=go, daemon=True).start()
 
     @Slot(result=str)
     def state(self):
@@ -192,6 +204,14 @@ class Window(QMainWindow):
         self.keep_menu.addSeparator(); self.keep_menu.addAction("ล้างคำแปลที่เก็บไว้…", self._clear_saved)
         b = QToolButton(); b.setText("คำแปลที่เก็บไว้"); b.setMenu(self.keep_menu)
         b.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup); bar.addWidget(b)
+        self.model_menu, self.models = QMenu(self), QActionGroup(self)
+        for model, (text, about, _, _) in MODELS.items():
+            a = QAction(f"{text}  –  {about}", self, checkable=True); a.setData(model)
+            self.models.addAction(a); self.model_menu.addAction(a)
+        self.models.triggered.connect(lambda a: self._set_model(a.data()))
+        self.model_button = QToolButton(); self.model_button.setMenu(self.model_menu); self.model_button.setToolTip("เลือกความเร็วหรือคุณภาพการแปล")
+        self.model_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup); bar.addWidget(self.model_button)
+        self._show_model()
         bar.setStyleSheet("QToolButton{padding:5px 9px;border-radius:5px} QToolButton:hover{background:rgba(128,128,128,.25)}"
                           "QToolButton:checked{background:#c8401f;color:white}")
         self.bar = bar
@@ -210,7 +230,7 @@ class Window(QMainWindow):
         for w in (self.popup, self.count, QLabel(f"v{VERSION}")):
             self.statusBar().addPermanentWidget(w)
 
-        self.bridge = Bridge(self); self.bridge.status.connect(self.msg.setText)
+        self.bridge = Bridge(self); self.bridge.status.connect(self.msg.setText); self.bridge.switched.connect(self._model_switched)
         channel = QWebChannel(self.page); channel.registerObject("bridge", self.bridge)
         self.page.setWebChannel(channel, WORLD)
         f = QFile(":/qtwebchannel/qwebchannel.js")
@@ -252,6 +272,32 @@ class Window(QMainWindow):
         n = self.cfg["keep_days"] = action.data()
         save_config(self.cfg)
         self.msg.setText(f"จะลบคำแปลที่เก่ากว่า {action.text()} ทุกครั้งที่เปิดโปรแกรม" if n else "จะเก็บคำแปลไว้ตลอด")
+
+    def _show_model(self):
+        now = self.cfg["llm_model"]
+        for a in self.models.actions():
+            a.setChecked(a.data() == now)
+        self.model_button.setText(f"AI: {MODELS[now][0] if now in MODELS else now}")
+
+    def _set_model(self, model):
+        if model == self.cfg["llm_model"]:
+            return
+        self.bridge.gen += 1  # งานที่ยังรอคิวของโมเดลเดิมไม่ต้องทำต่อ แปลใหม่ทั้งหมดหลังสลับเสร็จ
+        self.model_button.setEnabled(False)
+        self.msg.setText(f"กำลังสลับไปแบบ {MODELS[model][0]}… ราว 10–20 วินาที")
+        self.bridge.switch(model)
+
+    def _model_switched(self, model, error):
+        name, page = MODELS[model][0], MODELS[model][3]
+        self.model_button.setEnabled(True); self._show_model()
+        if not error:
+            save_config(self.cfg); self.popup.hide(); self.msg.setText(f"ใช้แบบ {name} แล้ว")
+        elif error == "missing":
+            # บอกบนปุ่ม เพราะแถบสถานะถูกเขียนทับทันทีเมื่อหน้านี้แปลต่อ
+            self._offer(f"ยังไม่มีโมเดลแบบ {name} ใน LM Studio – เปิดหน้าดาวน์โหลด", QUrl(page))
+        self._js("redo()")
+        if error and error != "missing":
+            QMessageBox.warning(self, "สลับโมเดลไม่สำเร็จ", f"ยังใช้แบบเดิมอยู่\n{error}")
 
     def _clear_saved(self):
         if QMessageBox.question(self, "ล้างคำแปลที่เก็บไว้", "ลบคำแปลที่เก็บไว้ทั้งหมดหรือไม่\nครั้งหน้าที่เปิดอ่าน AI จะต้องแปลใหม่ "

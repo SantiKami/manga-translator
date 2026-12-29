@@ -8,7 +8,7 @@ import cv2, numpy as np, requests
 from PySide6.QtCore import QBuffer, QIODevice, QPointF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen
 
-from common import DATA
+from common import DATA, MODELS
 
 CACHE_FORMAT = 7
 TILE, OVERLAP = 1800, 240
@@ -120,6 +120,10 @@ class LlmError(Exception):
     pass
 
 
+class ModelMissing(LlmError):
+    """ยังไม่ได้ดาวน์โหลดโมเดลนี้ไว้ใน LM Studio"""
+
+
 def lms_exe():
     p = Path.home() / ".lmstudio/bin/lms.exe"
     return str(p) if p.exists() else shutil.which("lms")
@@ -151,7 +155,8 @@ class Translator:
         """เปิดเซิร์ฟเวอร์ LM Studio และโหลดโมเดลให้เองถ้ายังไม่ได้เปิด"""
         if self.ready:
             return
-        model, exe = self.cfg["llm_model"], lms_exe()
+        model = name = self.cfg["llm_model"]
+        exe = lms_exe()
         def lms(*a, timeout=180):
             return subprocess.run([exe, *a], capture_output=True, text=True, encoding="utf-8", errors="replace",
                                   timeout=timeout, creationflags=0x08000000)
@@ -169,14 +174,37 @@ class Translator:
             except ValueError:
                 loaded = []
             if not any(model in (m.get("identifier"), m.get("modelKey")) for m in loaded):
-                r = lms("load", model, "--gpu", "max", "--context-length", "8192", "--parallel", "4",
+                for m in loaded:  # การ์ดจอใส่สองตัวพร้อมกันไม่พอ เอาออกเฉพาะตัวที่อยู่ในเมนูของเรา
+                    if m.get("modelKey") in MODELS:
+                        lms("unload", m["identifier"])
+                r = lms("load", model, "--gpu", "max", "--context-length", "8192", "--parallel", MODELS[model][2] if model in MODELS else "4",
                         "--ttl", "3600", "--identifier", model, "-y")
                 if r.returncode:
                     raise LlmError(f"โหลดโมเดล {model} ไม่สำเร็จ: {(r.stderr or r.stdout)[-200:]}")
             else:
-                self.model = next(m.get("identifier") or model for m in loaded if model in (m.get("identifier"), m.get("modelKey")))
-        self.model = getattr(self, "model", model)
+                name = next(m.get("identifier") or model for m in loaded if model in (m.get("identifier"), m.get("modelKey")))
+        self.model = name
         self.ready = True
+
+    def switch(self, model):
+        """เปลี่ยนโมเดลหลังหน้าที่กำลังแปลอยู่เสร็จ ถ้าไม่สำเร็จจะกลับไปใช้ตัวเดิม"""
+        exe = lms_exe()
+        if exe:
+            r = subprocess.run([exe, "ls", "--json"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=60, creationflags=0x08000000)
+            try:
+                have = {m.get("modelKey") for m in json.loads(r.stdout)}
+            except ValueError:
+                have = {model}  # อ่านรายการไม่ได้ ให้ลองโหลดดูเลย
+            if model not in have:
+                raise ModelMissing(model)
+        with self.lock, self.init:
+            old, self.cfg["llm_model"], self.ready = self.cfg["llm_model"], model, False
+            try:
+                self.ensure_ready()
+            except Exception:
+                self.cfg["llm_model"] = old
+                raise
 
     def _ask(self, system, texts, on_line, image=None):
         user = "\n".join(f"{i+1}. {t}" for i, t in enumerate(texts))
@@ -511,7 +539,7 @@ class Engine:
 
     def process(self, data, on_patch, series="", notes=""):
         """on_patch(dict) ถูกเรียกทันทีที่แปลเสร็จทีละบอลลูน; คืนจำนวนบอลลูน"""
-        c = self.cfg
+        c, model = self.cfg, self.cfg["llm_model"]
         key = hashlib.sha256(data + repr((CACHE_FORMAT, c["llm_model"], c["target_language"], c["font"], c["right_to_left"], notes)).encode()).hexdigest()
         path = self.cache / f"{key}.json"
         if path.exists():
@@ -536,7 +564,7 @@ class Engine:
         for s in range(0, len(bubbles), 20):
             chunk = bubbles[s:s + 20]
             self.tr.comic([b.text for b in chunk], lambda i, t, s=s: done(s + i, t), self._view(img, chunk), series, notes)
-        if len(patches) == len(bubbles):
+        if len(patches) == len(bubbles) and model == c["llm_model"]:  # เปลี่ยนโมเดลระหว่างทาง: อย่าเก็บผิดช่อง
             path.write_text(json.dumps(patches, ensure_ascii=False), "utf-8")
         return len(patches)
 
@@ -553,7 +581,8 @@ class Engine:
 
     def translate_texts(self, texts, on_text):
         """แปลข้อความหน้าเว็บ; on_text(i, คำแปล) ถูกเรียกทันทีที่แต่ละย่อหน้าเสร็จ"""
-        tag = repr((4, self.cfg["llm_model"], self.cfg["target_language"]))
+        model = self.cfg["llm_model"]
+        tag = repr((4, model, self.cfg["target_language"]))
         keys = [hashlib.sha256((tag + t).encode()).hexdigest() for t in texts]
         todo = []
         for i, k in enumerate(keys):
@@ -565,7 +594,8 @@ class Engine:
         def got(j, text):
             i = todo[j]
             with self.db_lock:
-                self.db.execute("insert or replace into t values(?,?,?)", (keys[i], text, time.time())); self.db.commit()
+                if model == self.cfg["llm_model"]:
+                    self.db.execute("insert or replace into t values(?,?,?)", (keys[i], text, time.time())); self.db.commit()
             on_text(i, text)
         t0, n = time.time(), []
         self.tr.web([texts[i] for i in todo], lambda j, t: (n.append(j), got(j, t)))

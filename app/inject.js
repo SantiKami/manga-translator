@@ -1,7 +1,8 @@
 // ทำงานใน isolated world: สคริปต์ของหน้าเว็บเรียก bridge นี้ไม่ได้
 (() => {
   if (window.__mt) return;
-  const MIN = 300, items = new Map(), jobs = new Map(), failed = new WeakMap();
+  const MIN = 300, items = new Map(), jobs = new Map();
+  let failed = new WeakMap();
   let bridge, mode = 'off', visible = true, thai = true, seq = 0;
   const srcOf = i => i.currentSrc || i.src;
 
@@ -217,7 +218,7 @@
       mode = v; tick(); textTick();
     },
     setVisible(v) { visible = v; tick(); showText(); },
-    redo() { [...items.values()].forEach(drop); tick(); }
+    redo() { [...items.values()].forEach(drop); failed = new WeakMap(); clearText(); tick(); textTick(); }
   };
   new QWebChannel(qt.webChannelTransport, ch => {
     bridge = ch.objects.bridge;
