@@ -1,5 +1,5 @@
 [project]
 name = "manga-translator"
-version = "0.1.1"
+version = "0.1.2"
 requires-python = ">=3.12,<3.13"
 dependencies = ["PySide6-Addons", "PySide6-Essentials", "PySide6-WebEngine", "adblock", "rapidocr", "onnxruntime-directml", "opencv-python-headless", "numpy", "requests"]
