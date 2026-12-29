@@ -68,6 +68,10 @@ win.a_page.trigger(); wait(lambda:False,.5); check("stop restores page",win.mode
 RM=js("mix.innerHTML"); win.saved_series["t"]="note"; check("series matched by title",win.series()==("t","note"))
 win.view.load(QUrl("http://other.test:8791/")); wait(lambda:win.host=="other.test",5); check("new site starts off",win.mode()=="off")
 check("reordered paragraph restored exactly",RM==check_mix,RM)
+s="https://www.google.com/sorry/index?continue=https://www.google.com/search%3Fq%3Druri%2Bdragon%2Braw%26start%3D10&q=EhAB"
+check("google check page recognised",M.refused_search(QUrl(s))=="ruri dragon raw" and M.refused_search(QUrl("https://www.google.com/search?q=a")) is None and M.refused_search(QUrl("https://evil.test/sorry/?continue=x")) is None)
+went=[]; load=win.view.load; win.view.load=went.append; win._url(QUrl(s)); shown=win.popup.isVisible(); win.popup.click(); win.view.load=load
+check("offers duckduckgo",shown and went and went[0].toString()=="https://duckduckgo.com/?q=ruri dragon raw",went)
 from PySide6.QtWidgets import QMessageBox
 E=win.bridge.engine; files=lambda:sorted(p.name for p in E.cache.glob("*.json")); rows=lambda:E.db.execute("select count(*) from t").fetchone()[0]
 check("translations saved",len(files())==2 and rows()>5,(len(files()),rows()))

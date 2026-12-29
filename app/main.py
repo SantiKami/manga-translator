@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from logging.handlers import RotatingFileHandler
 
 import requests
-from PySide6.QtCore import QFile, QIODevice, QObject, QTimer, QUrl, Qt, Signal, Slot
+from PySide6.QtCore import QFile, QIODevice, QObject, QTimer, QUrl, QUrlQuery, Qt, Signal, Slot
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QPixmap, QPainter, QColor, QFont, QShortcut
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineScript, QWebEngineSettings
@@ -18,6 +18,20 @@ from engine import Engine
 
 WORLD = QWebEngineScript.ScriptWorldId.ApplicationWorld.value
 MAX_IMAGE = 40 * 1024 * 1024
+
+
+def search_url(words):
+    u = QUrl("https://duckduckgo.com/"); u.setQuery("q=" + bytes(QUrl.toPercentEncoding(words)).decode())
+    return u
+
+
+def refused_search(u):
+    """คำค้นที่ Google กักไว้ที่หน้ายืนยันว่าเป็นคน หรือ None ถ้าไม่ใช่หน้านั้น"""
+    if not re.fullmatch(r"(www\.)?google\.[a-z.]+", u.host()) or not u.path().startswith("/sorry/"):
+        return None
+    full = QUrl.ComponentFormattingOption.FullyDecoded
+    target = QUrl(QUrlQuery(u).queryItemValue("continue", full))
+    return QUrlQuery(target).queryItemValue("q", full).replace("+", " ").strip() or None
 
 
 class Bridge(QObject):
@@ -185,7 +199,9 @@ class Window(QMainWindow):
             self.saved_series = {}
 
         self.msg, self.count = QLabel(""), QLabel("")
-        self.popup = QPushButton(); self.popup.hide(); self.popup.setFlat(True)
+        self.popup = QPushButton(); self.popup.hide()
+        self.popup.setStyleSheet("QPushButton{background:#c8401f;color:white;padding:4px 12px;border:0;border-radius:5px}")
+        self.offer_url = QUrl(); self.popup.clicked.connect(lambda: self.view.load(self.offer_url))
         self.statusBar().addWidget(self.msg, 1)
         for w in (self.popup, self.count, QLabel(f"v{VERSION}")):
             self.statusBar().addPermanentWidget(w)
@@ -288,6 +304,9 @@ class Window(QMainWindow):
         if u.host() != self.host:  # แต่ละเว็บจำโหมดของตัวเอง เว็บใหม่เริ่มที่ยังไม่แปล
             self.host = u.host(); self._set_mode(self.host_modes.get(self.host, "off"))
             self.msg.setText("เลือก แปลรูป หรือ แปลทั้งหน้า เมื่อพร้อม" if web and self.mode() == "off" else "")
+        if words := refused_search(u):
+            self.msg.setText("Google ขอให้ยืนยันว่าเป็นคน ถ้ากดแล้วไม่ผ่าน ให้ค้นต่อใน DuckDuckGo")
+            self._offer("ค้นคำนี้ใน DuckDuckGo", search_url(words))
 
     def home(self):
         links = "".join(f'<a href="{html.escape(u, True)}">{html.escape(n)}</a>' for n, u in self.cfg["bookmarks"].items()
@@ -306,7 +325,7 @@ a:hover,a:focus{border-color:#a8330f} dt{font-weight:600;margin-top:10px} dd{mar
         if not t:
             return
         if " " in t or ("." not in t and "localhost" not in t):
-            q = QUrl("https://duckduckgo.com/"); q.setQuery("q=" + bytes(QUrl.toPercentEncoding(t)).decode()); self.view.load(q)
+            self.view.load(search_url(t))
         else:
             self.view.load(QUrl.fromUserInput(t))
 
@@ -320,10 +339,11 @@ a:hover,a:focus{border-color:#a8330f} dt{font-weight:600;margin-top:10px} dd{mar
         elif self.ads.matches(url.toString(), here.toString(), "popup") or self.ads.matches(url.toString(), here.toString(), "sub_frame"):
             self.ads.blocked += 1
         else:
-            self.popup.setText(f"เปิดลิงก์ไป {url.host()}")
-            try: self.popup.clicked.disconnect()
-            except (RuntimeError, TypeError): pass
-            self.popup.clicked.connect(lambda: self.view.load(url)); self.popup.show()
+            self._offer(f"เปิดลิงก์ไป {url.host()}", url)
+
+    def _offer(self, text, url):
+        """ปุ่มที่แถบล่าง กดแล้วเปิด url"""
+        self.offer_url = url; self.popup.setText(text); self.popup.show()
 
     def _focus_addr(self):
         self.addr.setFocus(); self.addr.selectAll()
