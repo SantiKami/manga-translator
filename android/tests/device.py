@@ -37,6 +37,8 @@ if "--app" in sys.argv:
                 kind = "image/png"; body = pages["ja" if "ja" in s.path else "en"]
                 if other and (s.headers.get("Referer") != "http://manga.localhost:8795/" or "Mozilla" not in s.headers.get("User-Agent", "")): code, body = 403, b""
             elif s.path == "/both": body = (HEAD.replace("width=device-width", "width=device-width,user-scalable=no,maximum-scale=1") + BOTH).encode()
+            elif s.path == "/reader": body = (HEAD + """<div id=r></div><script>made=0;const make=()=>fetch('/en.png').then(r=>r.blob()).then(b=>{const i=new Image;i.src=URL.createObjectURL(b);i.onload=()=>{made++;r.replaceChildren(i)}});make();addEventListener('resize',make)</script>""").encode()
+            elif s.path == "/two": body = (HEAD + "<body style='margin:0'><img src=/en.png><div style='height:calc(140vh - 144.4vw)'></div><img src=/ja.png>").encode()
             elif s.path == "/cross": body = (HEAD + "<img src=http://127.0.0.1:8796/en.png><img src=http://127.0.0.1:8796/ja.png>").encode()
             elif s.path == "/text": body = (HEAD + "<p>hello").encode()
             elif s.path == "/app.apk": kind, body = "application/octet-stream", FAKE
@@ -46,9 +48,9 @@ if "--app" in sys.argv:
     for port in (8795, 8796):
         threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever, daemon=True).start(); adb("reverse", f"tcp:{port}", f"tcp:{port}")
     try:
-        t = time.time(); r = adb("shell", "am", "instrument", "-w", "-e", "model", MODEL, *(["-e", "update", "1"] if UPDATE else []), "-e", "class", f"{APP}.AppTest#updates" if UPDATE else f"{APP}.AppTest#browses,{APP}.PartsTest" if "--quick" in sys.argv else f"{APP}.AppTest,{APP}.PartsTest", f"{APP}.test/androidx.test.runner.AndroidJUnitRunner"); good = "\nOK (" in r
+        t = time.time(); r = adb("shell", "am", "instrument", "-w", "-e", "model", MODEL, *(["-e", "update", "1"] if UPDATE else []), "-e", "class", f"{APP}.AppTest#updates" if UPDATE else f"{APP}.AppTest#zooming" if "--zoom" in sys.argv else f"{APP}.AppTest#browses,{APP}.PartsTest" if "--quick" in sys.argv else f"{APP}.AppTest,{APP}.PartsTest", f"{APP}.test/androidx.test.runner.AndroidJUnitRunner"); good = "\nOK (" in r
         print("PASS" if good else "FAIL", f"app {time.time() - t:.0f}s"); good or print(r[:2500])
-        for n in ("offer", "install") if UPDATE else ("zoom",) if "--quick" in sys.argv else ("home", "images", "both", "zoom"): pull(f"app_{n}.png")
+        for n in ("offer", "install") if UPDATE else () if "--zoom" in sys.argv else ("zoom",) if "--quick" in sys.argv else ("home", "images", "both", "zoom"): pull(f"app_{n}.png")
     finally:
         for port in (8795, 8796): adb("reverse", "--remove", f"tcp:{port}", ok=False)
     sys.exit(not good)

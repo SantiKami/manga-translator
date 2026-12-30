@@ -47,6 +47,9 @@ win.view.grab().save("tests/app_top.png")
 js("scrollTo(0,900)"); wait(lambda:False,.6); win.view.grab().save("tests/app_scroll.png")
 Q="JSON.stringify([...document.images].map(i=>{const a=i.getBoundingClientRect(),h=i.nextElementSibling,b=h&&h.getBoundingClientRect();return b?[a.x-b.x,a.y-b.y,a.width-b.width,a.height-b.height].map(Math.round):null}))"
 check("overlay aligned",all(r==[0,0,0,0] for r in json.loads(js(Q))),js(Q))
+# เว็บสร้างภาพเดิมใหม่ (blob คนละที่อยู่) คำแปลต้องย้ายตามไป ไม่แปลใหม่
+n0=(len(patches),len(dones)); js("fetch('/page_en.png').then(r=>r.blob()).then(b=>{const i=new Image;i.src=URL.createObjectURL(b);i.style.width='700px';i.id='again';i.onload=()=>r.replaceChildren(i)})"); wait(lambda:js("!!window.again"),5); wait(lambda:False,1.2)
+check("rebuilt image keeps its translation",(len(patches),len(dones))==n0 and js("again.nextElementSibling&&again.nextElementSibling.style.pointerEvents=='none'") and all(r==[0,0,0,0] for r in json.loads(js(Q))),((len(patches),len(dones)),n0,js(Q)))
 win.a_original.setChecked(True); wait(lambda:False,.5)
 check("original toggle",js("[...document.images].every(i=>getComputedStyle(i.nextElementSibling).display=='none')"))
 win.a_original.setChecked(False)

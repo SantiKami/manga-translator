@@ -6,19 +6,25 @@
   let bridge, mode = 'off', visible = true, thai = true, seq = 0;
   let limit = { images: 2, texts: 3, ahead: 3 };  // งานพร้อมกัน และแปลภาพล่วงหน้ากี่จอ (มือถือตั้งน้อยกว่า)
   const wants = (what, m = mode) => m === what || m === 'both';
-  const srcOf = i => i.currentSrc || i.src;
+  const urlOf = i => i.currentSrc || i.src, srcOf = i => i.srcset || urlOf(i);  // srcset: ซูมแล้วเบราว์เซอร์เลือกไฟล์คนละขนาด แต่ยังเป็นภาพเดิม
+  const lost = [], KEEP = 6;  // ภาพที่เพิ่งหายไปจากหน้า เผื่อเว็บสร้างภาพเดิมขึ้นใหม่
+  let keys = new WeakMap();
 
   function eligible(img) {
     return img.isConnected && img.complete && img.naturalWidth >= MIN && img.naturalHeight >= MIN &&
       img.offsetWidth >= MIN && img.offsetHeight >= MIN;
   }
-  function distance(img) {  // 0 = อยู่ในจอ
-    const r = img.getBoundingClientRect();
-    return Math.max(0, r.top - innerHeight, -r.bottom * 3);
+  function view() {  // ส่วนที่เห็นจริง ถ่างนิ้วซูมแล้วเหลือแค่บางส่วนของจอ
+    const v = window.visualViewport, zoomed = v && v.scale > 1.02;
+    return { top: zoomed ? v.offsetTop : 0, height: zoomed ? v.height : innerHeight };
   }
-  function shown(img) {  // ความสูงส่วนที่เห็นในจอ
+  function distance(img, v = view()) {  // 0 = อยู่ในจอ
     const r = img.getBoundingClientRect();
-    return Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
+    return Math.max(0, r.top - v.top - v.height, (v.top - r.bottom) * 3);
+  }
+  function shown(img, v = view()) {  // ความสูงส่วนที่เห็นในจอ
+    const r = img.getBoundingClientRect();
+    return Math.min(r.bottom, v.top + v.height) - Math.max(r.top, v.top);
   }
   function place(it) {
     const { img, host, canvas } = it, cs = getComputedStyle(img), px = v => parseFloat(v) || 0;
@@ -35,7 +41,35 @@
     if (canvas.style.objectPosition !== cs.objectPosition) canvas.style.objectPosition = cs.objectPosition;
     if (img.nextSibling !== host && host.parentNode !== img.parentNode) img.after(host);
   }
-  function drop(it) { it.host.remove(); items.delete(it.img); jobs.delete(it.id); }
+  function drop(it) {
+    it.host.remove(); jobs.delete(it.id); if (items.get(it.img) === it) items.delete(it.img);
+    const i = lost.indexOf(it); if (i >= 0) lost.splice(i, 1);
+  }
+  function lose(it) { it.host.remove(); items.delete(it.img); lost.push(it); if (lost.length > KEEP) drop(lost[0]); }
+  function read(img) {  // ภาพข้ามโดเมนอ่านไม่ได้ ได้ค่าว่าง
+    let data = '';
+    try {
+      const c = document.createElement('canvas');
+      c.width = img.naturalWidth; c.height = img.naturalHeight;
+      c.getContext('2d').drawImage(img, 0, 0);
+      data = c.toDataURL('image/jpeg', 0.95).split(',')[1] || '';
+    } catch (e) { }
+    let h = 0; for (let i = 0; i < data.length; i++) h = Math.imul(h, 31) + data.charCodeAt(i) | 0;
+    keys.set(img, { src: srcOf(img), key: data && data.length + ':' + h });
+    return data;
+  }
+  function keyOf(img) { const k = keys.get(img); if (k && k.src === srcOf(img)) return k.key; read(img); return keys.get(img).key; }
+  // เว็บสร้างภาพเดิมใหม่ (เช่นตอนซูม): ย้ายคำแปลและงานที่ยังทำอยู่ไปที่ภาพใหม่ ไม่เริ่มแปลใหม่
+  function adopt() {
+    for (const img of document.images) {
+      if (!lost.length) return;
+      if (items.has(img) || !eligible(img)) continue;
+      const it = lost.find(o => o.src === srcOf(img)) ||
+        lost.find(o => o.key && o.w === img.naturalWidth && o.h === img.naturalHeight && o.key === keyOf(img));
+      if (!it) continue;
+      lost.splice(lost.indexOf(it), 1); it.img = img; it.src = srcOf(img); items.set(img, it); img.after(it.host); place(it);
+    }
+  }
 
   function start(img) {
     const host = document.createElement('div'), canvas = document.createElement('canvas');
@@ -43,29 +77,24 @@
     host.style.cssText = 'position:absolute;pointer-events:none;margin:0;padding:0;border:0;';
     canvas.style.cssText = 'width:100%;height:100%;display:block;';
     host.attachShadow({ mode: 'closed' }).append(canvas);
-    const it = { id: ++seq, img, src: srcOf(img), host, canvas, ctx: canvas.getContext('2d'), last: {}, busy: true };
+    const data = read(img);
+    const it = { id: ++seq, img, src: srcOf(img), key: keys.get(img).key, w: img.naturalWidth, h: img.naturalHeight, host, canvas, ctx: canvas.getContext('2d'), last: {}, busy: true };
     items.set(img, it); jobs.set(it.id, it);
     img.after(host); place(it);
-    let data = '';
-    try {
-      const c = document.createElement('canvas');
-      c.width = img.naturalWidth; c.height = img.naturalHeight;
-      c.getContext('2d').drawImage(img, 0, 0);
-      data = c.toDataURL('image/jpeg', 0.95).split(',')[1] || '';
-    } catch (e) { /* ภาพข้ามโดเมน: ให้โปรแกรมโหลดจาก URL เอง */ }
-    bridge.translateImage(it.id, data, data ? '' : it.src);
+    bridge.translateImage(it.id, data, data ? '' : urlOf(img));  // อ่านไม่ได้ ให้โปรแกรมโหลดจาก URL เอง
   }
   function tick() {
     for (const it of [...items.values()]) {
-      if (!it.img.isConnected || srcOf(it.img) !== it.src) drop(it); else place(it);
+      if (!it.img.isConnected || srcOf(it.img) !== it.src) lose(it); else place(it);
     }
+    if (lost.length) adopt();
     if (!wants('images') || !visible) return;
     let busy = 0;
-    for (const it of jobs.values()) busy += it.busy;
+    for (const it of items.values()) busy += it.busy;
     if (busy >= limit.images) return;
     // แปลภาพที่เห็นมากที่สุดหรือใกล้จอที่สุดก่อน แล้วแปลล่วงหน้าต่อ
     const next = [...document.images].filter(i => !items.has(i) && failed.get(i) !== srcOf(i) && eligible(i))
-      .map(i => [distance(i), i]).filter(x => x[0] < innerHeight * limit.ahead).sort((a, b) => a[0] - b[0] || shown(b[1]) - shown(a[1])).slice(0, limit.images - busy);
+      .map(i => [distance(i), i]).filter(x => x[0] < view().height * limit.ahead).sort((a, b) => a[0] - b[0] || shown(b[1]) - shown(a[1])).slice(0, limit.images - busy);
     next.forEach(x => start(x[1]));
   }
 
@@ -221,12 +250,13 @@
 
   window.__mt = {
     setMode(v) {
-      if (!wants('images', v)) [...items.values()].forEach(drop);
+      if (!wants('images', v)) [...items.values(), ...lost].forEach(drop);
       if (!wants('page', v)) clearText();
       mode = v; tick(); textTick();
     },
+    ahead() { const b = [...items.values()].filter(it => it.busy); return b.length > 0 && b.every(it => distance(it.img) > 0); },  // กำลังแปลแต่ภาพที่ยังไม่เห็น
     setVisible(v) { visible = v; tick(); showText(); },
-    redo() { [...items.values()].forEach(drop); failed = new WeakMap(); clearText(); tick(); textTick(); }
+    redo() { [...items.values(), ...lost].forEach(drop); failed = new WeakMap(); clearText(); tick(); textTick(); }
   };
   new QWebChannel(qt.webChannelTransport, ch => {
     bridge = ch.objects.bridge;

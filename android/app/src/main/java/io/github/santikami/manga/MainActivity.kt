@@ -92,6 +92,7 @@ class MainActivity : Activity() {
     @Volatile private var token = ""
     @Volatile private var epoch = 0
     internal var jobs = 0
+    private var ahead = false  // งานที่ทำอยู่เป็นภาพที่ยังไม่เห็นในจอ
     private var asked = 0L  // เวลาที่ถามหน้าเว็บแล้วยังไม่ตอบ
     private val poller = object : Runnable { override fun run() { poll(); maintain(); ui.postDelayed(this, 250) } }
 
@@ -410,7 +411,7 @@ dt{font-weight:600;margin-top:10px}dd{margin:0;color:#b5afa5}</style><h1>อย�
             if (w !== web) return@evaluateJavascript
             asked = 0
             if (r == "1") inject() else if (r.startsWith("{")) JSONObject(r).let { o ->
-                token = o.getString("token")
+                token = o.getString("token"); ahead = o.optBoolean("ahead")
                 val wide = o.optInt("width"); if (wide > 0 && w.width > 0) { base = w.width.toFloat() / wide; @Suppress("DEPRECATION") showZoom(w.scale) }
                 val q = o.getJSONArray("q")
                 for (i in 0 until q.length()) runCatching { handle(token, q.getJSONArray(i)) }.onFailure { Log.w("manga", "message", it) }
@@ -436,9 +437,9 @@ dt{font-weight:600;margin-top:10px}dd{margin:0;color:#b5afa5}</style><h1>อย�
                 run(t, "images", "done", id) { tr, live ->
                     val began = System.currentTimeMillis()
                     val raw = if (data.isNotEmpty()) Base64.decode(data, Base64.DEFAULT) else fetch(url, site, agent)
-                    val (n, all) = tr.page(raw, name, notes, { say(live, it) }) { p -> emit(live, "emit('$t','patch',$id,${JSONObject.quote(p.toString())})") }
+                    val (n, all) = tr.page(raw, name, notes, { s -> ui.post { if (live()) status.text = if (ahead) s.replace(Regex("กำลัง(แปล|อ่านตัวอักษร)"), "กำลังเตรียมหน้าถัดไป") else s } }) { p -> emit(live, "emit('$t','patch',$id,${JSONObject.quote(p.toString())})") }
                     val sec = Math.round((System.currentTimeMillis() - began) / 1000.0)
-                    say(live, if (all == 0) "ไม่พบข้อความในภาพนี้" else if (n < all) "แปลได้ $n จาก $all บอลลูน ($sec วินาที)" else "แปลแล้ว $n บอลลูน ($sec วินาที)")
+                    ui.post { if (live()) status.text = if (ahead) "เตรียมหน้าถัดไปแล้ว" else if (all == 0) "ไม่พบข้อความในภาพนี้" else if (n < all) "แปลได้ $n จาก $all บอลลูน ($sec วินาที)" else "แปลแล้ว $n บอลลูน ($sec วินาที)" }
                 }
             }
             "translateTexts" -> {

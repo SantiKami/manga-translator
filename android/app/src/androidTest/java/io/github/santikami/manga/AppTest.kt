@@ -84,6 +84,20 @@ class AppTest {
         println(js("JSON.stringify([...document.images].map(i => [i.naturalWidth, i.offsetWidth, i.offsetHeight]).slice(0, 12))")); println(a.ads.blocked.get()); ui { a.finish() }
     }
 
+    /** ซูมหรือเว็บสร้างภาพเดิมใหม่ระหว่างแปล ต้องแปลต่อจากเดิม ไม่เริ่มใหม่ */
+    @Test fun zooming() {
+        start(); load("/reader"); until("reader ready", 8) { js("document.images.length") == "1" }; val pixels = { js("(() => { const h = document.images[0].nextElementSibling; return h && h.style.pointerEvents == 'none' ? 1 : 0 })()") == "1" }
+        mode("images"); until("started", 60) { drawn >= 2 }; val made = js("made").toInt()
+        for (i in 1..4) { ui { a.zoom(if (i % 2 == 1) 1 else -1) }; Thread.sleep(900); check("overlay kept after zoom $i, jobs ${ui { a.jobs }}", pixels() && ui { a.jobs } <= 1) }
+        println("images made by zooming: ${js("made").toInt() - made}, innerWidth ${js("innerWidth")}")
+        js("make()"); Thread.sleep(900); check("overlay moved to the new image", js("made").toInt() > made && pixels())
+        until("done", 60) { ui { a.jobs } == 0 }; Thread.sleep(700); check("each bubble drawn once: $drawn", drawn == 6); js("make()"); Thread.sleep(1500); check("still once: $drawn", drawn == 6 && pixels()); mode("images")
+        // ซูมอยู่: แปลเฉพาะที่เห็นกับที่ใกล้ๆ กลับเป็น 100% จึงเตรียมภาพถัดไป และต้องบอกว่าเป็นหน้าถัดไป
+        load("/two"); for (i in 1..3) { ui { a.zoom(1) }; Thread.sleep(500) }; check("zoomed", js("visualViewport.scale").toFloat() > 1.8f)
+        mode("images"); until("page in view", 60) { drawn == 6 && ui { a.jobs } == 0 }; Thread.sleep(1500); check("no other page while zoomed in, jobs ${ui { a.jobs }}", drawn == 6 && overlays == 1 && ui { a.jobs } == 0)
+        ui { a.zoom(0) }; val said = LinkedHashSet<String>(); until("next page", 60) { said += ui { a.status.text.toString() }; drawn >= 11 && overlays == 2 && ui { a.jobs } == 0 }; check("always says it is the next page: $said", said.count { "หน้าถัดไป" in it } > 2 && said.none { it.startsWith("กำลังแปล") || it.startsWith("กำลังอ่าน") }); check("first page untouched", drawn <= 13); ui { a.finish() }
+    }
+
     /** device.py --update: แอพเจอรุ่นใหม่เอง โหลด แล้วระบบต้องขึ้นหน้าต่างให้ผู้ใช้ยืนยัน (ปลดล็อกจอไว้) */
     @Test fun updates() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("update") != null); MainActivity.api = "http://127.0.0.1:8795"; start()

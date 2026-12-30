@@ -16,7 +16,7 @@
   /*INJECT*/
 
   Object.assign(window.__mt, {
-    poll: () => ({ token, width: document.documentElement.clientWidth, q: out.splice(0) }),
+    poll: () => ({ token, ahead: __mt.ahead(), width: document.documentElement.clientWidth, q: out.splice(0) }),
     emit(t, name, ...a) { if (t === token) bridge[name].emit(...a); },  // ผลของหน้าเก่าต้องไม่ลงหน้าใหม่
     reply(t, id, v) { const f = calls.get(id); if (t === token && f) { calls.delete(id); f(v); } }
   });
