@@ -14,7 +14,7 @@
 | AI: เร็ว / แปลดี | | สลับโมเดล `gemma-4-e4b-it` (เร็ว) กับ `gemma-4-12b-it-qat` (สำนวนดีกว่า ช้ากว่าราว 2 เท่า ต้องใช้การ์ดจอราว 12 GB) |
 | ข้อมูลเรื่อง | | บอก AI เรื่องตัวละครและสรรพนามของแต่ละเรื่อง |
 
-ต้องมี [uv](https://docs.astral.sh/uv/) และ LM Studio พร้อมโมเดล `gemma-4-e4b-it` โปรแกรมเปิดเซิร์ฟเวอร์และโหลดโมเดลให้เอง ถ้าจะใช้แบบ "แปลดี" ให้ดาวน์โหลด [Gemma 4 12B QAT ของ Google](https://huggingface.co/google/gemma-4-12B-it-qat-q4_0-gguf) (ราว 7 GB) ใน LM Studio เพิ่ม
+ต้องมี [uv](https://docs.astral.sh/uv/) และ LM Studio พร้อมโมเดล `gemma-4-e4b-it` โปรแกรมเปิดเซิร์ฟเวอร์และโหลดโมเดลให้เอง แล้วเอาออกจากการ์ดจอเมื่อปิดโปรแกรมหรือไม่ได้แปล 10 นาที ถ้าจะใช้แบบ "แปลดี" ให้ดาวน์โหลด [Gemma 4 12B QAT ของ Google](https://huggingface.co/google/gemma-4-12B-it-qat-q4_0-gguf) (ราว 7 GB) ใน LM Studio เพิ่ม
 
 การตั้งค่า แคช และ log อยู่ที่ `%USERPROFILE%\.manga-translator` (แก้ `config.json` แล้วเปิดโปรแกรมใหม่)
 
@@ -25,4 +25,4 @@
 - เวอร์ชันใหม่ติดตั้งตอนเปิดครั้งถัดไป ถ้าเปิดไม่ขึ้นจะย้อนกลับเอง
 
 ## ทดสอบ
-`tests/test_app.py`, `tests/test_switch.py` (ต้องมีทั้งสองโมเดล ห้ามรันพร้อม test_app), `tests/test_zoom.py`, `tests/test_erase.py`, `tests/test_replies.py`, `tests/test_update.py`, `tests/bench_tags.py`
+`tests/test_app.py`, `tests/test_switch.py` (ต้องมีทั้งสองโมเดล), `tests/test_release.py` (สองตัวนี้ห้ามรันพร้อม test_app), `tests/test_zoom.py`, `tests/test_erase.py`, `tests/test_replies.py`, `tests/test_update.py`, `tests/bench_tags.py`

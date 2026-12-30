@@ -11,6 +11,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPaint
 from common import DATA, MODELS
 
 CACHE_FORMAT = 7
+IDLE = 600  # วินาทีที่ไม่ได้แปลแล้วให้ LM Studio เอาโมเดลออกจากการ์ดจอ โหลดกลับใช้ไม่ถึง 10 วินาที
 TILE, OVERLAP = 1800, 240
 
 
@@ -150,10 +151,19 @@ class Translator:
         self.cfg, self.http = cfg, requests.Session()
         self.http.trust_env = False
         self.lock, self.init, self.contexts, self.ready = threading.Lock(), threading.Lock(), {}, False
+        self.loaded = None  # โมเดลที่เราโหลดเอง ต้องคืนการ์ดจอตอนปิด
+
+    def _in_memory(self):
+        """โมเดลอาจถูกเอาออกเพราะไม่ได้ใช้หรือผู้ใช้กด Eject ถ้าส่งคำขอไปเลย LM Studio จะโหลดด้วยค่าของมันเอง (จอง 1 ชั่วโมง บริบทสั้นกว่า)"""
+        try:
+            r = self.http.get(self.cfg["llm_url"].removesuffix("/v1") + "/api/v0/models/" + self.model, timeout=3)
+            return r.json().get("state") != "not-loaded"
+        except (requests.RequestException, ValueError, AttributeError):
+            return True  # เซิร์ฟเวอร์แบบอื่นที่ไม่มีข้อมูลนี้ ให้ลองส่งคำขอดูเลย
 
     def ensure_ready(self):
         """เปิดเซิร์ฟเวอร์ LM Studio และโหลดโมเดลให้เองถ้ายังไม่ได้เปิด"""
-        if self.ready:
+        if self.ready and self._in_memory():
             return
         model = name = self.cfg["llm_model"]
         exe = lms_exe()
@@ -178,13 +188,20 @@ class Translator:
                     if m.get("modelKey") in MODELS:
                         lms("unload", m["identifier"])
                 r = lms("load", model, "--gpu", "max", "--context-length", "8192", "--parallel", MODELS[model][2] if model in MODELS else "4",
-                        "--ttl", "3600", "--identifier", model, "-y")
+                        "--ttl", str(IDLE), "--identifier", model, "-y")
+                self.loaded = model
                 if r.returncode:
                     raise LlmError(f"โหลดโมเดล {model} ไม่สำเร็จ: {(r.stderr or r.stdout)[-200:]}")
             else:
                 name = next(m.get("identifier") or model for m in loaded if model in (m.get("identifier"), m.get("modelKey")))
         self.model = name
         self.ready = True
+
+    def release(self):
+        """เรียกครั้งเดียวก่อนจบโปรแกรม: เอาโมเดลที่เราโหลดออกจากการ์ดจอ โปรแกรมอื่นจะได้ใช้ต่อ"""
+        # ไม่คืน lock: คำขอที่ค้างอยู่จะได้ไม่โหลดโมเดลกลับเข้ามาอีก; ถ้ากำลังโหลดอยู่ต้องรอให้เสร็จก่อนจึงเอาออกได้
+        if self.init.acquire(timeout=30) and self.loaded and (exe := lms_exe()):
+            subprocess.run([exe, "unload", self.loaded], capture_output=True, timeout=15, creationflags=0x08000000)
 
     def switch(self, model):
         """เปลี่ยนโมเดลหลังหน้าที่กำลังแปลอยู่เสร็จ ถ้าไม่สำเร็จจะกลับไปใช้ตัวเดิม"""

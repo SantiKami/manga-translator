@@ -541,6 +541,10 @@ def finish(app, win, code):
     """ปิดหน้าเว็บและ profile ให้บันทึกคุกกี้ก่อน แล้วจบโปรเซสทันที ไม่รอเธรด AI ที่อาจค้างอยู่"""
     win.view.deleteLater(); app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     win.profile.deleteLater(); app.sendPostedEvents(None, QEvent.Type.DeferredDelete); app.processEvents()
+    try:
+        win.bridge.engine.tr.release()
+    except Exception:
+        logging.exception("release model")
     logging.shutdown()
     k = ctypes.windll.kernel32
     k.GetCurrentProcess.restype = ctypes.c_void_p; k.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
