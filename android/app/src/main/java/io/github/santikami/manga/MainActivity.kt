@@ -1,12 +1,15 @@
 package io.github.santikami.manga
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -90,7 +93,7 @@ class MainActivity : Activity() {
     @Volatile private var epoch = 0
     internal var jobs = 0
     private var asked = 0L  // เวลาที่ถามหน้าเว็บแล้วยังไม่ตอบ
-    private val poller = object : Runnable { override fun run() { poll(); ui.postDelayed(this, 250) } }
+    private val poller = object : Runnable { override fun run() { poll(); maintain(); ui.postDelayed(this, 250) } }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun box(color: Int) = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(color) }
@@ -144,6 +147,7 @@ class MainActivity : Activity() {
             override fun shouldInterceptRequest(request: WebResourceRequest) = ads.intercept(request)
         })
         hideOffer(); ready()
+        KeepAlive.onFree = { epoch++; js("redo()"); worker.execute { translator?.close() } }
         val days = prefs.getInt("keep_days", 30)
         if (days > 0) worker.execute { saved.forget(System.currentTimeMillis() - days * 86400_000L) }
         val last = prefs.getString("url", null)
@@ -386,6 +390,10 @@ dt{font-weight:600;margin-top:10px}dd{margin:0;color:#b5afa5}</style><h1>อย�
     // ---- แปล ----
     internal fun choose(m: String) {
         if (!isWeb(web.url)) { status.text = "เปิดเว็บที่จะอ่านก่อน"; return }
+        // แจ้งเตือนที่ค้างไว้ต้องขออนุญาตก่อน ถามครั้งเดียว ไม่อนุญาตก็ยังแปลได้
+        if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("asked_notify", false) && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            prefs.edit().putBoolean("asked_notify", true).apply(); requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
         setMode(if (mode == m) "off" else m); hostModes[host] = mode
         status.text = if (mode == "off") "หยุดแปลแล้ว" else "กำลังหาสิ่งที่ต้องแปล…"
     }
@@ -449,7 +457,7 @@ dt{font-weight:600;margin-top:10px}dd{margin:0;color:#b5afa5}</style><h1>อย�
     private fun run(t: String, kind: String, end: String, id: Int, work: (Translator, () -> Boolean) -> Unit) {
         val e = epoch; val m = model
         val live = { token == t && epoch == e && (mode == kind || mode == "both") && !isDestroyed }
-        jobs++; awake()
+        jobs++; awake(); KeepAlive.start(this)
         worker.execute {
             var ok = false
             if (live()) try {
@@ -487,7 +495,7 @@ dt{font-weight:600;margin-top:10px}dd{margin:0;color:#b5afa5}</style><h1>อย�
         maintained = System.currentTimeMillis()
         io.execute {
             runCatching { ads.refresh() }.onFailure { Log.w("manga", "ads", it) }
-            runCatching { Update.check(version()) }.onFailure { Log.w("manga", "update", it) }.getOrNull()?.let { u ->
+            runCatching { Update.check(version(), api) }.onFailure { Log.w("manga", "update", it) }.getOrNull()?.let { u ->
                 ui.post { newer = u; offer("มีเวอร์ชัน ${u.version} แตะเพื่ออัปเดต") { update(u) } }
             }
         }
@@ -509,7 +517,7 @@ dt{font-weight:600;margin-top:10px}dd{margin:0;color:#b5afa5}</style><h1>อย�
     override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); web.saveState(out) }
 
     override fun onDestroy() {
-        downloading = false; ui.removeCallbacksAndMessages(null); epoch++; worker.execute { translator?.close() }; worker.shutdown(); io.shutdown(); web.destroy()
+        downloading = false; ui.removeCallbacksAndMessages(null); epoch++; KeepAlive.onFree = null; KeepAlive.stop(this); worker.execute { translator?.close() }; worker.shutdown(); io.shutdown(); web.destroy()
         super.onDestroy()
     }
 
@@ -525,6 +533,7 @@ dt{font-weight:600;margin-top:10px}dd{margin:0;color:#b5afa5}</style><h1>อย�
 
     companion object {
         private const val DARK = 0xFF1E1E1E.toInt(); private const val FIELD = 0xFF333333.toInt(); private const val RED = 0xFFC93A22.toInt(); private const val GRAY = 0xFF3A3A3A.toInt()
+        internal var api = "https://api.github.com"
         internal var space = ""  // เทสต์ใช้การตั้งค่าและคำแปลแยกจากของผู้ใช้
     }
 }

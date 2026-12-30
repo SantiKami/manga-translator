@@ -84,6 +84,15 @@ class AppTest {
         println(js("JSON.stringify([...document.images].map(i => [i.naturalWidth, i.offsetWidth, i.offsetHeight]).slice(0, 12))")); println(a.ads.blocked.get()); ui { a.finish() }
     }
 
+    /** device.py --update: แอพเจอรุ่นใหม่เอง โหลด แล้วระบบต้องขึ้นหน้าต่างให้ผู้ใช้ยืนยัน (ปลดล็อกจอไว้) */
+    @Test fun updates() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("update") != null); MainActivity.api = "http://127.0.0.1:8795"; start()
+        until("offer", 40) { ui { a.offer.visibility } == View.VISIBLE }; check("names the version", "9.9.9" in ui { a.offer.text }); shot("app_offer.png"); ui { a.offer.performClick() }
+        until("downloaded", 60) { ui { a.status.text }.contains("ยืนยัน") || ui { a.status.text }.contains("ไม่สำเร็จ") }; check("ready to install", ui { a.status.text }.contains("ยืนยัน"))
+        until("system asks", 20) { ui { !a.hasWindowFocus() } }; Thread.sleep(1500); shot("app_install.png")
+        inst.uiAutomation.executeShellCommand("input keyevent KEYCODE_BACK").close(); Thread.sleep(800); ui { a.finish() }
+    }
+
     /** ไม่ต้องใช้โมเดล */
     @Test fun browses() {
         start()

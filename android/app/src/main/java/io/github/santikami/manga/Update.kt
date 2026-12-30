@@ -61,7 +61,7 @@ class Update(val version: String, private val url: String, private val sha: Stri
         fun parse(v: String): List<Int>? = Regex("v?(\\d+)\\.(\\d+)\\.(\\d+)").matchEntire(v.trim())?.groupValues?.drop(1)?.map { it.toInt() }
 
         /** เวอร์ชันใหม่กว่าที่ใช้อยู่ หรือ null */
-        fun check(now: String, api: String = "https://api.github.com"): Update? {
+        fun check(now: String, api: String): Update? {
             val http = URL("$api/repos/SantiKami/manga-translator/releases/latest").openConnection() as HttpURLConnection
             http.connectTimeout = 15_000; http.readTimeout = 15_000; http.setRequestProperty("Accept", "application/vnd.github+json")
             val r = try {

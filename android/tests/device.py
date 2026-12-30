@@ -1,6 +1,6 @@
 """ทดสอบบนเครื่องจริงที่เสียบ USB: เทียบ OCR กับโปรแกรมบนคอม แล้วแปลภาพจริง
 ใช้: python android/tests/device.py ภาพ...  (ลงแอพ แอพทดสอบ และโมเดลไว้ก่อน; --ocr = ไม่ต้องแปล)
-     python android/tests/device.py --app  เปิดแอพจริงกับเว็บจำลอง (เติม --e4b เพื่อใช้ตัวใหญ่ หรือ --quick เพื่อข้ามส่วนที่ต้องแปล)"""
+     python android/tests/device.py --app  เปิดแอพจริงกับเว็บจำลอง (เติม --e4b เพื่อใช้ตัวใหญ่ หรือ --quick เพื่อข้ามส่วนที่ต้องแปล หรือ --update เพื่อลองอัปเดตจนถึงหน้าต่างของระบบ)"""
 import hashlib, json, subprocess, sys, threading, time
 from difflib import SequenceMatcher
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,7 +28,7 @@ if "--app" in sys.argv:
     BOTH = """<div class=x id=ad_top style="height:60px;background:red">AD</div><script>adRan=0</script><script src="https://securepubads.g.doubleclick.net/tag/js/gpt.js" onload="adRan=1" onerror="adRan=-1"></script>
 <div id=doc><h2>Getting started</h2><p id=p1>Before you install the package, read the <a href="/x">release notes</a> and run <code>npm install</code> in your project folder.</p><p id=p2>Your settings are saved automatically every five minutes.</p></div>
 <p id=out><a href="http://localhost:8795/text" target=_blank style="font-size:30px">open other site</a></p><img src=/en.png>"""
-    FAKE = b"not a real apk" * 50000
+    UPDATE = "--update" in sys.argv; FAKE = (ROOT / "android/app/build/outputs/apk/debug/app-debug.apk").read_bytes() if UPDATE else b"not a real apk" * 50000
     class H(BaseHTTPRequestHandler):
         def log_message(s, *a): pass
         def do_GET(s):
@@ -46,9 +46,9 @@ if "--app" in sys.argv:
     for port in (8795, 8796):
         threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever, daemon=True).start(); adb("reverse", f"tcp:{port}", f"tcp:{port}")
     try:
-        t = time.time(); r = adb("shell", "am", "instrument", "-w", "-e", "model", MODEL, "-e", "class", f"{APP}.AppTest#browses,{APP}.PartsTest" if "--quick" in sys.argv else f"{APP}.AppTest,{APP}.PartsTest", f"{APP}.test/androidx.test.runner.AndroidJUnitRunner"); good = "\nOK (" in r
+        t = time.time(); r = adb("shell", "am", "instrument", "-w", "-e", "model", MODEL, *(["-e", "update", "1"] if UPDATE else []), "-e", "class", f"{APP}.AppTest#updates" if UPDATE else f"{APP}.AppTest#browses,{APP}.PartsTest" if "--quick" in sys.argv else f"{APP}.AppTest,{APP}.PartsTest", f"{APP}.test/androidx.test.runner.AndroidJUnitRunner"); good = "\nOK (" in r
         print("PASS" if good else "FAIL", f"app {time.time() - t:.0f}s"); good or print(r[:2500])
-        for n in ("zoom",) if "--quick" in sys.argv else ("home", "images", "both", "zoom"): pull(f"app_{n}.png")
+        for n in ("offer", "install") if UPDATE else ("zoom",) if "--quick" in sys.argv else ("home", "images", "both", "zoom"): pull(f"app_{n}.png")
     finally:
         for port in (8795, 8796): adb("reverse", "--remove", f"tcp:{port}", ok=False)
     sys.exit(not good)
