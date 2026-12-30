@@ -6,6 +6,7 @@
 |---|---|---|
 | แปลรูป | F2 | แปลบทพูดในภาพแล้ววางทับ สำหรับมังงะ |
 | แปลทั้งหน้า | F3 | แปลข้อความบนหน้าเว็บ สำหรับเอกสารและบทความ |
+| ข้อความ+รูป | F7 | แปลทั้งตัวหนังสือบนเว็บและในภาพพร้อมกัน |
 | ☆ | Ctrl+D | บันทึกหรือลบหน้าที่เปิดอยู่ กดลูกศรข้างดาวเพื่อดูรายการ |
 | − / 100% / + | Ctrl+− / Ctrl+0 / Ctrl++ | ย่อ ขยาย หรือกลับ 100% ใช้ได้แม้เว็บล็อกขนาดภาพ (Ctrl+ล้อเมาส์ก็ได้) |
 | ดูต้นฉบับ | F4 | สลับต้นฉบับกับคำแปล |
@@ -18,11 +19,23 @@
 
 การตั้งค่า แคช และ log อยู่ที่ `%USERPROFILE%\.manga-translator` (แก้ `config.json` แล้วเปิดโปรแกรมใหม่)
 
+## แอพ Android
+มีฟังก์ชันเดียวกับบนคอม แปลในเครื่องด้วย Gemma 4 ผ่าน LiteRT-LM ใช้ได้กับ Android 9 ขึ้นไปที่เป็น arm64 ครั้งแรกแอพจะให้โหลดโมเดล เลือกได้ที่เมนู ⋮ > AI
+- **แปลดี** (E4B, 3.5 GB) เหมาะกับเครื่องแรม 12 GB ขึ้นไป บน Galaxy S22 Ultra หน้าละราว 15–40 วินาที
+- **เร็ว** (E2B, 2.5 GB) ใช้หน่วยความจำน้อยกว่า สำนวนแข็งกว่า
+
+ต่างจากบนคอม: โมเดลเห็นแค่ข้อความ ไม่เห็นภาพหน้า แปลทีละภาพ และโมเดลอยู่ในหน่วยความจำจนกว่าจะปัดแอพทิ้ง (Android อาจปิดแอพเองเมื่อแรมไม่พอ)
+
+สร้างเอง: `python android/prepare.py` (ใช้ Python ที่มี rapidocr) แล้ว `sh android/build.sh assembleRelease` สคริปต์หน้าเว็บ `app/inject.js` และเลขเวอร์ชันใช้ไฟล์เดียวกับโปรแกรมบนคอม
+
 ## การอัปเดต
 - รายการบล็อกโฆษณาอัปเดตเองทุกวัน
 - ตัวโปรแกรมเช็ก Release ใหม่ของ repo นี้ตอนเปิดและทุก 6 ชั่วโมง (ปิดได้ด้วย `"update_repo": ""` ใน `config.json`)
-- ออกเวอร์ชันใหม่: แก้ `app/VERSION` รัน `python make_release.py` แล้ว `gh release create vX.Y.Z dist/manga-translator-app.zip`
+- ออกเวอร์ชันใหม่: แก้ `app/VERSION` รัน `python make_release.py` สร้าง APK แบบข้างบน คัดลอกเป็น `dist/manga-translator.apk` แล้ว `gh release create vX.Y.Z dist/manga-translator-app.zip dist/manga-translator.apk`
 - เวอร์ชันใหม่ติดตั้งตอนเปิดครั้งถัดไป ถ้าเปิดไม่ขึ้นจะย้อนกลับเอง
+- แอพ Android เช็กแบบเดียวกัน แล้วให้กดยืนยันติดตั้งเอง APK ต้องเซ็นด้วยกุญแจเดิมทุกครั้ง (`~/.manga-translator-android/home/debug.keystore`) ถ้ากุญแจหายจะอัปเดตทับไม่ได้
 
 ## ทดสอบ
 `tests/test_app.py`, `tests/test_switch.py` (ต้องมีทั้งสองโมเดล), `tests/test_release.py` (สองตัวนี้ห้ามรันพร้อม test_app), `tests/test_zoom.py`, `tests/test_erase.py`, `tests/test_replies.py`, `tests/test_update.py`, `tests/bench_tags.py`
+
+แอพ Android: `android/tests/ads.py` (เทียบตัวบล็อกโฆษณากับบนคอม) และ `android/tests/device.py` (เครื่องจริงที่เสียบ USB)

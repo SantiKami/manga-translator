@@ -65,6 +65,12 @@ js("p2.textContent='The server restarted because of an update.'"); wait(lambda:j
 js("p2.textContent='Your settings are saved automatically every five minutes.'"); wait(lambda:js(TH+"(p2.textContent)"),15)
 win.a_original.setChecked(True); wait(lambda:False,.4); check("original text shown",js("doc.innerText").startswith("Getting started"))
 win.a_original.setChecked(False); wait(lambda:False,.4); check("translation back",js(TH+"(p2.textContent)"))
+kept=js("doc.innerHTML"); seen=len(dones); win.a_both.trigger(); wait(lambda:len(dones)>=seen+2,40); wait(lambda:False,.6)
+Z="[...document.images].filter(i=>i.nextElementSibling&&i.nextElementSibling.style.pointerEvents=='none').length"
+check("both: images and text together",win.mode()=="both" and js(Z)==2 and js(TH+"(p2.textContent)") and js("doc.innerHTML")==kept,(win.mode(),js(Z)))
+win.view.grab().save("tests/app_both.png")
+win.a_images.trigger(); wait(lambda:False,.5); check("both to images: text back, images stay",js(Z)==2 and js("doc.innerText.includes('release notes')"),(len(dones)-seen,js(Z)))
+win.a_page.trigger(); wait(lambda:js(TH+"(p2.textContent)"),20); check("images to page: overlays gone",js(Z)==0)
 win.a_page.trigger(); wait(lambda:False,.5); check("stop restores page",win.mode()=="off" and js("doc.innerText.includes('release notes')&&!/[ก-๙]/.test(p1.textContent+li.textContent)"))
 RM=js("mix.innerHTML"); win.saved_series["t"]="note"; check("series matched by title",win.series()==("t","note"))
 win.view.load(QUrl("http://other.test:8791/")); wait(lambda:win.host=="other.test",5); check("new site starts off",win.mode()=="off")

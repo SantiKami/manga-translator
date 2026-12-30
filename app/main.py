@@ -199,8 +199,10 @@ class Window(QMainWindow):
             a.setShortcut(QKeySequence(key)); a.toggled.connect(fn); bar.addAction(a); return a
         self.a_images = toggle("แปลรูป", "แปลข้อความในภาพ สำหรับมังงะ กดซ้ำเพื่อหยุด", "F2", False, self._mode_changed)
         self.a_page = toggle("แปลทั้งหน้า", "แปลข้อความบนหน้าเว็บ สำหรับเอกสารและบทความ กดซ้ำเพื่อหยุด", "F3", False, self._mode_changed)
+        self.a_both = toggle("ข้อความ+รูป", "แปลทั้งข้อความบนหน้าเว็บและข้อความในภาพพร้อมกัน กดซ้ำเพื่อหยุด", "F7", False, self._mode_changed)
         self.modes = QActionGroup(self); self.modes.setExclusionPolicy(QActionGroup.ExclusionPolicy.ExclusiveOptional)
-        self.modes.addAction(self.a_images); self.modes.addAction(self.a_page)
+        for a in (self.a_images, self.a_page, self.a_both):
+            self.modes.addAction(a)
         bar.addSeparator()
         a = QAction("ข้อมูลเรื่อง", self); a.setToolTip("บอก AI เรื่องตัวละครและสรรพนาม เพื่อให้แปลเข้าบริบท"); a.triggered.connect(self._edit_series); bar.addAction(a)
         self.a_original = toggle("ดูต้นฉบับ", "สลับดูต้นฉบับ", "F4", False, lambda v: self._js(f"setVisible({json.dumps(not v)})"))
@@ -269,7 +271,7 @@ class Window(QMainWindow):
         self.view.load(QUrl(url)) if url else self.home()
 
     def mode(self):
-        return "images" if self.a_images.isChecked() else "page" if self.a_page.isChecked() else "off"
+        return "images" if self.a_images.isChecked() else "page" if self.a_page.isChecked() else "both" if self.a_both.isChecked() else "off"
 
     def _mode_changed(self, _=None):
         if self.changing:
@@ -281,7 +283,7 @@ class Window(QMainWindow):
 
     def _set_mode(self, mode):
         self.changing = True
-        self.a_images.setChecked(mode == "images"); self.a_page.setChecked(mode == "page")
+        self.a_images.setChecked(mode == "images"); self.a_page.setChecked(mode == "page"); self.a_both.setChecked(mode == "both")
         self.changing = False
 
     def _set_keep(self, action):
@@ -370,7 +372,7 @@ class Window(QMainWindow):
         self._show_star()
         if u.host() != self.host:  # แต่ละเว็บจำโหมดของตัวเอง เว็บใหม่เริ่มที่ยังไม่แปล
             self.host = u.host(); self._set_mode(self.host_modes.get(self.host, "off"))
-            self.msg.setText("เลือก แปลรูป หรือ แปลทั้งหน้า เมื่อพร้อม" if web and self.mode() == "off" else "")
+            self.msg.setText("เลือก แปลรูป แปลทั้งหน้า หรือ ข้อความ+รูป เมื่อพร้อม" if web and self.mode() == "off" else "")
         if words := refused_search(u):
             self.msg.setText("Google ขอให้ยืนยันว่าเป็นคน ถ้ากดแล้วไม่ผ่าน ให้ค้นต่อใน DuckDuckGo")
             self._offer("ค้นคำนี้ใน DuckDuckGo", search_url(words))
@@ -471,7 +473,7 @@ h1{font-size:26px;margin:0 0 4px} a{display:block;padding:12px 16px;margin:8px 0
 a:hover,a:focus{border-color:#a8330f} dt{font-weight:600;margin-top:10px} dd{margin:0;color:#555}
 @media(prefers-color-scheme:dark){body{background:#1d1c1a;color:#eee}a{background:#282623;border-color:#45413b;color:#ff9b78}dd{color:#b5afa5}}</style>
 <h1>อยากอ่านอะไรดี</h1><p>พิมพ์ที่อยู่เว็บหรือคำค้นที่ช่องด้านบน กดดาวเพื่อบันทึกหน้าที่เปิดอยู่ แล้วจะขึ้นที่นี่</p>""" + links + """
-<dl><dt>แปลรูป (F2)</dt><dd>สำหรับมังงะ แปลบทพูดแล้ววางทับบนภาพ</dd><dt>แปลทั้งหน้า (F3)</dt><dd>สำหรับเอกสารและบทความภาษาอื่น</dd></dl>""")
+<dl><dt>แปลรูป (F2)</dt><dd>สำหรับมังงะ แปลบทพูดแล้ววางทับบนภาพ</dd><dt>แปลทั้งหน้า (F3)</dt><dd>สำหรับเอกสารและบทความภาษาอื่น</dd><dt>ข้อความ+รูป (F7)</dt><dd>แปลทั้งตัวหนังสือบนเว็บและในภาพพร้อมกัน</dd></dl>""")
         self._focus_addr()
 
     def _go(self):

@@ -1,9 +1,11 @@
 // ทำงานใน isolated world: สคริปต์ของหน้าเว็บเรียก bridge นี้ไม่ได้
 (() => {
   if (window.__mt) return;
-  const MIN = 300, items = new Map(), jobs = new Map();
+  const MIN = Math.min(300, innerWidth * 0.6), items = new Map(), jobs = new Map();
   let failed = new WeakMap();
   let bridge, mode = 'off', visible = true, thai = true, seq = 0;
+  let limit = { images: 2, texts: 3, ahead: 3 };  // งานพร้อมกัน และแปลภาพล่วงหน้ากี่จอ (มือถือตั้งน้อยกว่า)
+  const wants = (what, m = mode) => m === what || m === 'both';
   const srcOf = i => i.currentSrc || i.src;
 
   function eligible(img) {
@@ -13,6 +15,10 @@
   function distance(img) {  // 0 = อยู่ในจอ
     const r = img.getBoundingClientRect();
     return Math.max(0, r.top - innerHeight, -r.bottom * 3);
+  }
+  function shown(img) {  // ความสูงส่วนที่เห็นในจอ
+    const r = img.getBoundingClientRect();
+    return Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
   }
   function place(it) {
     const { img, host, canvas } = it, cs = getComputedStyle(img), px = v => parseFloat(v) || 0;
@@ -53,13 +59,13 @@
     for (const it of [...items.values()]) {
       if (!it.img.isConnected || srcOf(it.img) !== it.src) drop(it); else place(it);
     }
-    if (mode !== 'images' || !visible) return;
+    if (!wants('images') || !visible) return;
     let busy = 0;
     for (const it of jobs.values()) busy += it.busy;
-    if (busy >= 2) return;
-    // แปลภาพที่ใกล้จอที่สุดก่อน แล้วแปลล่วงหน้าอีกราว 3 จอ
+    if (busy >= limit.images) return;
+    // แปลภาพที่เห็นมากที่สุดหรือใกล้จอที่สุดก่อน แล้วแปลล่วงหน้าต่อ
     const next = [...document.images].filter(i => !items.has(i) && failed.get(i) !== srcOf(i) && eligible(i))
-      .map(i => [distance(i), i]).filter(x => x[0] < innerHeight * 3).sort((a, b) => a[0] - b[0]).slice(0, 2 - busy);
+      .map(i => [distance(i), i]).filter(x => x[0] < innerHeight * limit.ahead).sort((a, b) => a[0] - b[0] || shown(b[1]) - shown(a[1])).slice(0, limit.images - busy);
     next.forEach(x => start(x[1]));
   }
 
@@ -190,12 +196,13 @@
     batches.delete(id); textTick();
   }
   function textTick() {
-    if (mode !== 'page' || !visible || !bridge || !document.body) return;
+    if (!wants('page') || !visible || !bridge || !document.body) return;
     if (dirty && performance.now() - lastScan > 600) {
       watcher.disconnect(); scan();
       watcher.observe(document.body, { childList: true, characterData: true, subtree: true });
     }
-    if (batches.size >= 3) return;
+    const most = mode === 'both' ? Math.max(1, limit.texts - 1) : limit.texts;  // เหลือที่ให้ภาพด้วย
+    if (batches.size >= most) return;
     const near = [];
     for (const u of units) if (u.state === 'new' && u.block.isConnected) {
       const r = u.block.getBoundingClientRect();
@@ -205,7 +212,7 @@
       }
     }
     near.sort((a, b) => a[0] - b[0]);
-    while (near.length && batches.size < 3) {
+    while (near.length && batches.size < most) {
       const batch = []; let size = 0;
       while (near.length && batch.length < 10 && (!batch.length || size + near[0][1].src.length < 700)) { const u = near.shift()[1]; u.state = 'busy'; size += u.src.length; batch.push(u); }
       const id = ++seq; batches.set(id, batch); bridge.translateTexts(id, JSON.stringify(batch.map(u => u.src)));
@@ -214,7 +221,8 @@
 
   window.__mt = {
     setMode(v) {
-      if (v !== mode) { [...items.values()].forEach(drop); clearText(); }
+      if (!wants('images', v)) [...items.values()].forEach(drop);
+      if (!wants('page', v)) clearText();
       mode = v; tick(); textTick();
     },
     setVisible(v) { visible = v; tick(); showText(); },
@@ -236,7 +244,7 @@
       if (!ok) { failed.set(it.img, it.src); drop(it); }
       tick();
     });
-    bridge.state(s => { const o = JSON.parse(s); mode = o.mode; visible = o.visible; thai = o.thai; tick(); textTick(); });
+    bridge.state(s => { const o = JSON.parse(s); mode = o.mode; visible = o.visible; thai = o.thai; Object.assign(limit, o.limit); tick(); textTick(); });
     bridge.text.connect(gotText); bridge.textDone.connect(textDone);
     setInterval(textTick, 250); addEventListener('scroll', () => { textTick(); }, { passive: true, capture: true });
     bridge.hideSelectors(location.href, [], [], r => hide(JSON.parse(r)));
